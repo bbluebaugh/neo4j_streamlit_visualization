@@ -1,0 +1,23 @@
+# Base Streamlit configuration for local runs.
+# Environment variables (STREAMLIT_*) override this file, which is exactly how the
+# Docker image and the Kubernetes deployment change server behaviour:
+#   STREAMLIT_SERVER_HEADLESS=true  STREAMLIT_SERVER_PORT=8080
+[server]
+headless = false
+port = 8501
+address = "127.0.0.1"
+fileWatcherType = "auto"
+# XSRF protection implies CORS restrictions; setting enableCORS = false alongside it is
+# overridden by Streamlit with a startup warning, so it is left at its default here.
+enableXsrfProtection = true
+maxUploadSize = 15
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"
+primaryColor = "#00b2a9"
+backgroundColor = "#14161a"
+secondaryBackgroundColor = "#1d2025"
+textColor = "#e8eaf0"

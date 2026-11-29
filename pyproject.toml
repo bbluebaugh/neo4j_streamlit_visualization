@@ -1,0 +1,44 @@
+[project]
+name = "neo4j-graph-visualizer"
+version = "0.1.0"
+description = "Streamlit app for exploring, querying and visualizing a Neo4j graph database"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["streamlit>=1.38,<2", "neo4j>=5.14,<6", "python-dotenv>=1.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.4"]
+
+[project.scripts]
+neo4j-viz-smoke = "scripts.smoke_connect:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["app", "app.core", "app.db", "app.ui"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = [".venv", "assets", "site", ".pytest-tmp", ".nv-env-tmp", "pytest-cache-files-*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "SIM", "RUF", "BLE"]
+# E501: render.py embeds HTML/CSS/JS blocks where long lines are the readable form.
+# UP038: deprecated in current ruff; isinstance tuples stay as they are.
+# SIM117: Streamlit nests `with st.sidebar:` + `with st.spinner(...)` by design.
+ignore = ["E501", "UP038", "SIM117"]
+
+[tool.ruff.lint.per-file-ignores]
+# The CLI scripts bootstrap sys.path before importing the app package.
+"scripts/*.py" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --disable-warnings --basetemp=.pytest-tmp"

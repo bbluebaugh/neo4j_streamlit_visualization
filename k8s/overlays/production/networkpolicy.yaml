@@ -1,0 +1,53 @@
+# Default-deny for the namespace, then exactly the flows this app needs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: neo4j-visualizer-default-deny
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: neo4j-visualizer-allow
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neo4j-visualizer
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Only the ingress controller may reach the web server, and only on 8501.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8501
+  egress:
+    # DNS, without which NEO4J_URI=bolt://name:7687 never resolves.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Neo4j over Bolt. Narrow the CIDR to your database network; 0.0.0.0/0 covers an
+    # externally hosted instance, and in-cluster endpoints match it too.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 7687
+    # vis-network ships inside the image, so there is no egress rule for a CDN. If you
+    # clear NEO4J_VIS_JS_PATH and load the library from the browser, the client needs that
+    # access, not the pod.

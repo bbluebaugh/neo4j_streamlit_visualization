@@ -1,0 +1,36 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Development cluster: kind / minikube / k3d, Neo4j on the laptop's Docker bridge.
+#
+#   kubectl apply -k k8s/overlays/local
+#   kubectl port-forward -n neo4j-visualizer svc/neo4j-visualizer 8501:8501
+#
+# Render without a cluster:
+#   kubectl kustomize k8s/overlays/local
+
+namespace: neo4j-visualizer
+
+resources:
+  - ../../base
+
+configMapGenerator:
+  # `replace` discards the base file wholesale, so this overlay's config.env is complete.
+  - name: neo4j-visualizer-config
+    behavior: replace
+    envs:
+      - config.env
+
+secretGenerator:
+  # Demo value, so the overlay renders and applies on a laptop cluster. For a real local
+  # password copy secret.env.example to secret.env (git-ignored) and change `envs:` below.
+  - name: neo4j-visualizer-secrets
+    behavior: replace
+    envs:
+      - secret.env.example
+
+patches:
+  - path: patch-deployment.yaml
+    target:
+      kind: Deployment
+      name: neo4j-visualizer

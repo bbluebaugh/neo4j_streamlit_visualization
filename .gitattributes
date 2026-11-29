@@ -1,0 +1,7 @@
+# The app ships to a Linux container: keep every text file LF everywhere.
+* text=auto eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.js text eol=lf

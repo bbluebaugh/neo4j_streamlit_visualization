@@ -1,0 +1,39 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Base layer: the portable shape of the deployment. Everything environment-specific
+# (Neo4j address, caps, ingress, TLS) is added by an overlay.
+#
+#   kubectl apply -k k8s/overlays/local       kind / minikube / k3d
+#   kubectl apply -k k8s/overlays/production  cluster behind an ingress
+#
+# Validate without a cluster:
+#   kubectl kustomize k8s/base
+
+namespace: neo4j-visualizer
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: neo4j-visualizer
+      app.kubernetes.io/part-of: neo4j-visualizer
+      app.kubernetes.io/component: visualization
+    includeSelectors: false
+
+configMapGenerator:
+  - name: neo4j-visualizer-config
+    envs:
+      - config.env
+
+secretGenerator:
+  # The committed file holds a throwaway password on purpose: the base must render with
+  # `kubectl kustomize` and `kubectl apply` on a laptop cluster. In a real cluster, delete
+  # this generator and create the Secret out of band (see docs/DEPLOYMENT.md).
+  - name: neo4j-visualizer-secrets
+    envs:
+      - secret.env.example

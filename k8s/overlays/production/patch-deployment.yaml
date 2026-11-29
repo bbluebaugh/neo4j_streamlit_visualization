@@ -1,0 +1,39 @@
+# Production deployment shape: two pods, spread across nodes, pulling from a registry, and
+# probing the app under its base path.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neo4j-visualizer
+spec:
+  replicas: 2
+  template:
+    spec:
+      # Soft spread: two pods on two nodes when the cluster allows it, and a schedulable
+      # deployment on a single-node cluster.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: neo4j-visualizer
+      containers:
+        - name: app
+          imagePullPolicy: Always
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          # STREAMLIT_SERVER_BASE_URL_PATH=/neo4j moves every route, health endpoint included.
+          startupProbe:
+            httpGet:
+              path: /neo4j/_stcore/health
+          readinessProbe:
+            httpGet:
+              path: /neo4j/_stcore/health
+          livenessProbe:
+            httpGet:
+              path: /neo4j/_stcore/health

@@ -1,0 +1,33 @@
+# secrets and local config
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+k8s/base/secret.env
+k8s/overlays/*/secret.env
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.pytest-tmp/
+pytest-cache-files-*/
+.nv-env-tmp/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+# vendored browser assets (created by scripts/fetch_vis_assets.py)
+assets/vis-network/*.js
+assets/vis-network/*.map
+
+# local artifacts
+*.log
+*.csv
+*.json
+!k8s/**/*.json
+.DS_Store

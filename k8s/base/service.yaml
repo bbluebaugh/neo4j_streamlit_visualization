@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: neo4j-visualizer
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: neo4j-visualizer
+  ports:
+    - name: http
+      port: 8501
+      targetPort: http
+      appProtocol: http
+  # Streamlit keeps a WebSocket per session and its session state lives in one process,
+  # so a client must keep landing on the same pod. The ingress overlay pins the same
+  # behaviour with a cookie.
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 10800

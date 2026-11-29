@@ -1,0 +1,23 @@
+# Keep the build context small and never ship local secrets into the image.
+.git/
+.gitignore
+.gitattributes
+.env
+.env.*
+.streamlit/secrets.toml
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+tests/
+docs/
+k8s/
+docker/*
+# The image's ENTRYPOINT lives in docker/, so it is the one file re-included.
+!docker/entrypoint.sh
+Makefile
+README.md
+docker-compose.yml
+assets/**/README.md

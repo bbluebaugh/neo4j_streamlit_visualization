@@ -1,0 +1,109 @@
+name: neo4j-visualizer
+
+# One compose file for three jobs:
+#   docker compose up -d                       app only, pointed at an existing Neo4j
+#   docker compose --profile neo4j up -d       app + Neo4j 5 + one-shot demo seed
+#   docker compose --profile tools run smoke   connection check from the app image
+#
+# Credentials: copy .env.example to .env (never baked into the image), or export
+# NEO4J_PASSWORD in the shell.  The app image and the Kubernetes image are identical.
+
+x-app-env: &app-env
+  NEO4J_URI: ${NEO4J_URI:-bolt://neo4j:7687}
+  NEO4J_USER: ${NEO4J_USER:-neo4j}
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:-visualizer-demo}
+  NEO4J_DATABASE: ${NEO4J_DATABASE:-}
+  NEO4J_READONLY: ${NEO4J_READONLY:-true}
+  NEO4J_ALLOW_BROWSER_CONFIG: ${NEO4J_ALLOW_BROWSER_CONFIG:-true}
+  NEO4J_MAX_GRAPH_NODES: ${NEO4J_MAX_GRAPH_NODES:-300}
+  NEO4J_MAX_GRAPH_EDGES: ${NEO4J_MAX_GRAPH_EDGES:-800}
+  NEO4J_MAX_DEPTH: ${NEO4J_MAX_DEPTH:-3}
+  NEO4J_MAX_QUERY_ROWS: ${NEO4J_MAX_QUERY_ROWS:-1000}
+  NEO4J_QUERY_TIMEOUT_SECS: ${NEO4J_QUERY_TIMEOUT_SECS:-30}
+  NEO4J_LOG_LEVEL: ${NEO4J_LOG_LEVEL:-INFO}
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: neo4j-visualizer:0.1.0
+    container_name: neo4j-visualizer
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *app-env
+      NEO4J_WAIT: "true"
+      NEO4J_WAIT_SECS: "90"
+    ports:
+      - "${APP_PORT:-8501}:8501"
+    extra_hosts:
+      # Lets NEO4J_URI=bolt://host.docker.internal:7687 reach a Neo4j on the host (Linux).
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+        required: false
+    restart: unless-stopped
+    labels:
+      com.example.role: visualizer
+
+  neo4j:
+    profiles: ["neo4j"]
+    image: neo4j:5
+    container_name: neo4j-visualizer-db
+    environment:
+      NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-visualizer-demo}"
+      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_pagecache_size: 512M
+      NEO4J_dbms_security_procedures_unrestricted: apoc.*
+    ports:
+      - "${NEO4J_HTTP_PORT:-7474}:7474"
+      - "${NEO4J_BOLT_PORT:-7687}:7687"
+    volumes:
+      - neo4j-data:/data
+      - neo4j-logs:/logs
+      - neo4j-import:/var/lib/neo4j/import
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -a bolt://localhost:7687 -u \"${NEO4J_AUTH%%/*}\" -p \"${NEO4J_AUTH##*/}\" 'RETURN 1' > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    ulimits:
+      nofile:
+        soft: 40000
+        hard: 40000
+    restart: unless-stopped
+
+  seed:
+    profiles: ["neo4j"]
+    image: neo4j-visualizer:0.1.0
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    environment:
+      <<: *app-env
+    entrypoint: ["python", "scripts/seed_demo_graph.py", "--yes"]
+    restart: "no"
+
+  smoke:
+    profiles: ["tools"]
+    image: neo4j-visualizer:0.1.0
+    depends_on:
+      neo4j:
+        condition: service_healthy
+        required: false
+    environment:
+      <<: *app-env
+    entrypoint: ["python", "scripts/smoke_connect.py", "--schema"]
+    restart: "no"
+
+volumes:
+  neo4j-data:
+  neo4j-logs:
+  neo4j-import:

@@ -1,0 +1,46 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Production shape: two pods behind a TLS ingress, a locked-down namespace, and an image
+# pulled from a registry instead of loaded onto a node.
+#
+#   1. make assets            (vendor vis-network: clusters usually have no browser egress)
+#   2. make docker-build      IMAGE=ghcr.io/example/neo4j-visualizer:0.1.0
+#   3. create the Secret out of band (docs/DEPLOYMENT.md), then
+#   kubectl apply -k k8s/overlays/production
+#
+# Render without a cluster:
+#   kubectl kustomize k8s/overlays/production
+
+namespace: neo4j-visualizer
+
+resources:
+  - ../../base
+  - ingress.yaml
+  - networkpolicy.yaml
+
+configMapGenerator:
+  # `replace` discards the base file wholesale, so this overlay's config.env is complete.
+  - name: neo4j-visualizer-config
+    behavior: replace
+    envs:
+      - config.env
+
+secretGenerator:
+  # Demo material so the overlay renders. Delete this generator once the Secret is created
+  # out of band - a manifest-committed password is not a production credential.
+  - name: neo4j-visualizer-secrets
+    behavior: replace
+    envs:
+      - secret.env.example
+
+images:
+  - name: neo4j-visualizer
+    newName: ghcr.io/example/neo4j-visualizer
+    newTag: "0.1.0"
+
+patches:
+  - path: patch-deployment.yaml
+    target:
+      kind: Deployment
+      name: neo4j-visualizer

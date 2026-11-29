@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neo4j-visualizer
+  labels:
+    app.kubernetes.io/name: neo4j-visualizer
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neo4j-visualizer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neo4j-visualizer
+    spec:
+      serviceAccountName: neo4j-visualizer
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: neo4j-visualizer:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8501
+          envFrom:
+            # The whole app configuration is env-var shaped, so the same keys work for a
+            # local `streamlit run`, `docker compose up`, and this Deployment.
+            - configMapRef:
+                name: neo4j-visualizer-config
+            - secretRef:
+                name: neo4j-visualizer-secrets
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: streamlit-home
+              mountPath: /home/appuser/.streamlit
+          # Streamlit needs a few seconds to import; the startup probe keeps a slow node
+          # from restarting a pod that is merely loading.
+          startupProbe:
+            httpGet:
+              path: /_stcore/health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /_stcore/health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /_stcore/health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 150m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        # The root filesystem is read-only, so the two paths the server writes get a
+        # pod-local emptyDir each.
+        - name: tmp
+          emptyDir: {}
+        - name: streamlit-home
+          emptyDir: {}

@@ -1,0 +1,37 @@
+# ingress-nginx. The app is base-path aware, so /neo4j is forwarded as-is: there is
+# deliberately no rewrite-target annotation, and STREAMLIT_SERVER_BASE_URL_PATH=/neo4j
+# makes the pod generate matching /neo4j/* asset and websocket URLs.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: neo4j-visualizer
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # One Streamlit session lives in one process; keep a client on the same pod.
+    nginx.ingress.kubernetes.io/affinity: "cookie"
+    nginx.ingress.kubernetes.io/session-cookie-name: "neo4jviz-affinity"
+    nginx.ingress.kubernetes.io/session-cookie-expires: "10800"
+    nginx.ingress.kubernetes.io/session-cookie-max-age: "10800"
+    nginx.ingress.kubernetes.io/session-cookie-samesite: "Lax"
+    # Streamlit's long-lived websocket needs HTTP/1.1 upgrade and a patient proxy.
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "20m"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - neo4j-viz.example.com
+      secretName: neo4j-visualizer-tls
+  rules:
+    - host: neo4j-viz.example.com
+      http:
+        paths:
+          - path: /neo4j
+            pathType: Prefix
+            backend:
+              service:
+                name: neo4j-visualizer
+                port:
+                  name: http
