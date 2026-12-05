@@ -213,9 +213,12 @@ drops cached state when `connection_key` changes.
 `connection.render_sidebar(st, store)`, `connection.status_badge(probe)`,
 `explorer.render_explorer(st, store)`, `graph_tab.render(st, store)`,
 `table_tab.render(st, store)`, `cypher_tab.render(st, store)`, `schema_tab.render(st, store)`,
-`insights_tab.render(st, store)`, `widgets.empty_state(st, title, hint)`,
+`insights_tab.render(st, store)`, `charts_tab.render(st, store)`,
+`appearance.render(st, store)`, `widgets.empty_state(st, title, hint)`,
 `widgets.metric_row(st, items)`, `widgets.download_button(st, label, data, filename, mime)`.
-Tab order: Graph · Table · Cypher · Schema · Insights. Credentials live **only** in the
+Every tab module exposes exactly `render(st, store)`. Tab order:
+**Graph · Table · Charts · Cypher · Schema · Insights**; the sidebar carries the connection
+panel and a **Colours** expander. Credentials live **only** in the
 sidebar, and only when `allow_browser_config` is true. `main.py` is `main()` +
 `if __name__ == "__main__"`.
 
@@ -231,12 +234,15 @@ bootstraps `sys.path`, then imports `app.*`.
 ## 5. Testing strategy
 
 Offline: `tests/test_config.py`, `test_graph.py`, `test_safety.py`, `test_theme.py`,
-`test_render.py` (pure), `test_driver.py`, `test_schema.py`, `test_queries.py`,
-`test_results.py` (fake driver/records, no socket), `test_app.py` (the only module
-importing Streamlit; `AppTest.from_file("app/main.py")`). No network, no database, no
-`tmp_path` in the project tree (pytest writes to `.pytest-tmp/`, which is git-ignored).
+`test_prefs.py`, `test_charts.py`, `test_render.py` (pure), `test_driver.py`,
+`test_schema.py`, `test_queries.py`, `test_results.py` (fake driver/records, no socket),
+`test_app.py` (the only module importing Streamlit; `AppTest.from_file("app/main.py")`).
+No network, no database, no `tmp_path` in the project tree (pytest writes to
+`.pytest-tmp/`, which is git-ignored). `NEO4J_DISABLE_DOTENV=1` in the autouse fixture
+keeps a developer `.env` out of the suite, and theme tests point `NEO4J_THEME_PATH` at a
+scratch directory so no test writes the repo-root `theme.json`.
 
-Gate: `pytest` exits 0, `ruff check .` clean, `ruff format --check .` clean,
+Gate: `pytest` exits 0 (392 tests), `ruff check .` clean, `ruff format --check .` clean,
 `python -m compileall -q app scripts` clean, `kubectl kustomize` renders all three
 k8s layers.
 
@@ -247,10 +253,113 @@ k8s layers.
   `/_stcore/health` (root base path, port 8501), `EXPOSE 8501`, no `.env`/secrets in the
   image (`.dockerignore` excludes them), `assets/vis-network/` copied when present.
 * **Compose**: app + optional `neo4j` profile + one-shot `seed`/`smoke` services
-  (see `docker-compose.yml`).
+  (see `docker-compose.yml`). The app service mounts named volume `app-theme` at `/data`,
+  the image default for `NEO4J_THEME_PATH`.
 * **Kubernetes** `k8s/base` + `overlays/{local,production}`: ConfigMap + Secret built from
   `envFrom` **`.env`-format files** (`KEY=value`), probes on `/_stcore/health`, replaced by
   `/neo4j/_stcore/health` in production (the base path makes the root path 404),
-  non-root `readOnlyRootFilesystem` with emptyDir `/tmp` and `/home/appuser/.streamlit`,
-  `sessionAffinity: ClientIP` (Streamlit keeps a WebSocket per pod), ingress with sticky
-  cookie affinity, NetworkPolicy default-deny + egress to DNS and `7687`.
+  non-root `readOnlyRootFilesystem` with volumes for `/tmp`, `/home/appuser/.streamlit` and
+  `/data` (the saved palette: `emptyDir` in base/local, PVC `neo4j-visualizer-theme` in
+  production), `sessionAffinity: ClientIP` (Streamlit keeps a WebSocket per pod), ingress
+  with sticky cookie affinity, NetworkPolicy default-deny + egress to DNS and `7687`.
+
+---
+
+## 7. Phase 2 — charts and saved colours
+
+The ask: visualisations beyond the graph (bar, scatter, heat map, …), user-customisable
+colours for the graph **and** the charts, those colours persistent across restarts, and all
+of it **without changing the underlying functionality**.
+
+### Decisions taken before writing code
+
+| # | Question | Decision | Why |
+| --- | --- | --- | --- |
+| 1 | Charting stack | **Altair / Vega-Lite via `st.altair_chart`** | Streamlit renders the spec itself: no CDN, no browser-side download, so it works in an air-gapped pod. Declarative specs suit the plain-row shaping in `core/`, and `altair`/`pandas` are already inside Streamlit's dependency set - now declared in `requirements.txt`. |
+| 2 | Where colours persist | **`theme.json` in the working directory, git-ignored, path overridable by `NEO4J_THEME_PATH`** | Survives closing the app, diffable, copyable to another machine, and one file contract covers laptop, container volume and PVC. Storing colours in Neo4j would write to the user's graph - the app is a reader. |
+| 3 | Where the UI goes | **new top-level Charts tab; colours in a sidebar "Colours" expander** | Purely additive: the five existing tabs, their widget keys and their behaviour are untouched. A chart mode inside the Graph tab would entangle two state machines. |
+| 4 | What "heat map" means | **matrix of counts over any row field × any column field** (numeric axes banded) | The graph has no coordinates. A matrix over fields the user already has needs no PCA, no geo, and no extra query. |
+
+### Steps, in the order taken
+
+1. Probe the live database, read-only, to design charts against real material: labels,
+   properties (`year`, `born`, `bornIn`, `rating`), relationship types and their counts.
+2. `core/theme.py` - presets, hex validation, per-label overrides, and a module-level
+   **active theme** that `color_for_label()`, `badge()`, `series_palette()` and
+   `heat_colors()` all resolve through. One write repaints canvas, legend, badges, charts.
+3. `core/prefs.py` - the theme file: path rules, tolerant read, **atomic** write
+   (temp file + `os.replace` in the same directory), size cap, and a `ThemeStoreError`
+   carrying a human message plus a hint that names `NEO4J_THEME_PATH`, `/data`, emptyDir/PVC.
+4. `core/charts.py` - rows in, **tidy long-form rows** out (`category`/`value`/`series`,
+   plus `row`/`col` for the matrix, `x`/`y` for the scatter) inside a frozen `ChartSpec`:
+   field discovery, aggregates, five builders, heat matrix, CSV-shaped rows.
+5. `core/render.py` - accept a `theme=` and read the active theme, so colours reach the
+   vis-network canvas, the legend and the property badges.
+6. `config.py` - `NEO4J_THEME_PATH` and `NEO4J_THEME` in the same env ▸ secrets ▸ default
+   chain, validated (a directory is rejected by name), surfaced in `safe_summary()`.
+7. `state.py` - `nv_theme`, `nv_theme_file`, `nv_theme_status`, `nv_theme_dirty`,
+   `nv_chart_prefs`; `load_theme()` re-primes the active theme on every run.
+8. `ui/charts_tab.py` - source → kind → fields → spec → `st.altair_chart`, with row/field
+   metrics, explanatory notes, the shaped table, and a CSV export. The only Altair and
+   pandas importer in the project.
+9. `ui/appearance.py` - preset picker, palette name, per-label swatches, edge / hover /
+   ring / selection / background, five series slots, heat ramp; **Save**, **Revert**,
+   **Reset**, the resolved file path, and a `theme.json` download.
+10. `main.py` - Charts inserted into the tab list, Colours mounted under the connection
+    panel. Nothing else in `main()` moved.
+11. Tests - `test_theme.py`, `test_prefs.py`, `test_charts.py`, config cases, and `AppTest`
+    boots that draw all five chart kinds and save a palette to a scratch file.
+12. Deployment sweep - `.env.example`, `.gitignore`, `requirements.txt`, Compose (named
+    volume + env), Dockerfile (`/data`, owned by uid 10001), k8s config envs, base emptyDir,
+    production PVC + volumes patch.
+13. Docs - README, DEPLOYMENT, RUNBOOK, this section.
+
+### The colour-state rule (the one subtle part)
+
+Two owners: **the file** is the source of truth, **the session** holds unsaved edits.
+`nv_theme_dirty` marks a session that is ahead of the file. Every rerun re-reads the file -
+the active theme is module state shared by all sessions, so it must be re-primed, and a
+hand-edited file should be picked up - but the file's palette is adopted **only while the
+session is clean**. A preset switch or swatch edit sets dirty; Save, Revert and Reset clear
+it. Without that flag, the per-rerun reload silently wipes unsaved edits and the preset
+picker fires on every rerun (it compared against the file's theme, not the session's).
+
+### Chart and colour caps
+
+`MAX_CHART_ROWS = 5000`, `MAX_GROUPS = 200`, `MAX_FIELD_NAME = 80`,
+`MAX_CELL_CHARS = 120`, `MAX_THEME_COLORS = 24`, `MAX_LABEL_OVERRIDES = 200`,
+`MAX_LABEL_NAME = 64`, `MAX_THEME_FILE_BYTES = 256 KiB`; the panel shows 12 label swatches
+and 5 palette slots. Every cap is announced in the chart notes, never applied silently.
+
+### What did not move
+
+`core/graph.py`, `db/`, the driver registry, the Cypher safety screen, the query caps, the
+behaviour of the five original tabs, the configuration contract, and the three deployment
+shapes. The Charts tab reads state the existing tabs already write and issues no queries of
+its own; the colour panel writes one file.
+
+### Verified against a running database
+
+The phase was checked with the app's own `AppTest` boots and direct builder sweeps against
+a live server (`Neo4j/2026.10.2`, database `neo4j`, read-only), not only against fixtures:
+
+- boot probe connected in ~4.1 s; a 300-row Cypher run returned in ~4.2 s and the Charts
+  tab drew from that result;
+- Bar over labels, Trend over `Movie.year` (sum, 23 buckets), Distribution over
+  `RATED.rating` (5 000 values, 12 bins, 0.5-5), Scatter over year x rating (500 points
+  from 800 rows, cap announced), Heat map over `Genre` x `Movie.year` (11 rows x 8 bands,
+  1 495 records) - every spec carried the notes the tab prints;
+- the graph path (`MATCH (a)-[r]->(m)`) gave 74 nodes / 60 edges, `_degree` min 1 max 4,
+  relationship rows keyed `_type` / `_from` / `_to` / `role`, `ACTED_IN` x 60;
+- `Actor.born` is a Neo4j `DATE`, not a number, so a scatter on it returns "no numbers in
+  this column" - the note, not a silent empty plot;
+- the Colours panel's Save wrote `theme.json` in the project folder, the bytes read back
+  identically (11 keys, no secret), and Reset deleted the file.
+
+Two bugs needed a live run to surface, both in the Altair layer, both now tested:
+`alt.Scale(colors=...)` (heat map, altair 5.5.0 has no such parameter) and
+`alt.Legend(symbolColor=...)`, which only fires when a colour-by field has more than one
+group - the per-kind tests drew every kind with the default fields and never built a
+legend. `nv` sweeps every builder through `to_dict(validate=True)` for all five presets,
+and `test_a_scatter_coloured_by_a_field_draws_its_legend` plus
+`test_a_trend_split_by_a_series_field_draws_its_legend` keep the legend path in the suite.

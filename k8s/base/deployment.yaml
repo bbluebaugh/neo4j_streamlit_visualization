@@ -49,6 +49,8 @@ spec:
               mountPath: /tmp
             - name: streamlit-home
               mountPath: /home/appuser/.streamlit
+            - name: theme
+              mountPath: /data
           # Streamlit needs a few seconds to import; the startup probe keeps a slow node
           # from restarting a pod that is merely loading.
           startupProbe:
@@ -87,9 +89,14 @@ spec:
               drop:
                 - ALL
       volumes:
-        # The root filesystem is read-only, so the two paths the server writes get a
+        # The root filesystem is read-only, so the paths the server writes get a
         # pod-local emptyDir each.
         - name: tmp
           emptyDir: {}
         - name: streamlit-home
+          emptyDir: {}
+        # NEO4J_THEME_PATH=/data/theme.json. The colour panel saves here; fsGroup 10001
+        # makes the emptyDir writable by the app user. The production overlay swaps
+        # this for a PersistentVolumeClaim so the palette survives a pod rebuild.
+        - name: theme
           emptyDir: {}

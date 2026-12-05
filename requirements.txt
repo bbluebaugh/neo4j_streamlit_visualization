@@ -1,5 +1,11 @@
 # Runtime dependencies. Kept deliberately tiny: the graph renderer is built
-# from vis-network HTML, so no plotting/graph Python packages are needed.
+# from vis-network HTML, and the charts are Altair/Vega-Lite specs that Streamlit
+# renders in the browser - no browser-side download and no heavy plot stack needed.
 streamlit>=1.38,<2
 neo4j>=5.14,<6
 python-dotenv>=1.0
+# The Charts tab (app/ui/charts_tab.py) builds Altair specs over pandas frames.
+# Streamlit depends on both today, and this app imports them directly, so they are
+# pinned as first-class requirements rather than inherited by accident.
+altair>=5.2,<6
+pandas>=1.5,<3

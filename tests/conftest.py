@@ -14,9 +14,11 @@ works from any test module without an installed package.
 
 from __future__ import annotations
 
+import shutil
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -26,7 +28,12 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.config import ENV_KEYS, ENV_PREFIX  # noqa: E402  (after the sys.path insert above)
 
-EXTRA_ENV_KEYS = ("NEO4J_DISABLE_DOTENV", "NEO4J_VIS_JS_PATH", "NEO4J_VIS_JS_URL")
+EXTRA_ENV_KEYS = (
+    "NEO4J_DISABLE_DOTENV",
+    "NEO4J_VIS_JS_PATH",
+    "NEO4J_VIS_JS_URL",
+    "NEO4J_THEME",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +44,16 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         if not key.startswith(ENV_PREFIX):
             monkeypatch.delenv(f"{ENV_PREFIX}{key}", raising=False)
     monkeypatch.setenv("NEO4J_DISABLE_DOTENV", "1")
+
+
+@pytest.fixture(autouse=True)
+def reset_active_theme() -> Iterator[None]:
+    """Keep the process-wide active theme from leaking between tests."""
+    from app.core import theme as theme_module
+
+    theme_module.set_active_theme(None)
+    yield
+    theme_module.set_active_theme(None)
 
 
 @pytest.fixture(autouse=True)
@@ -66,3 +83,32 @@ def make_settings():
         return settings
 
     return build
+
+
+@pytest.fixture
+def scratch_dir() -> Iterator[Path]:
+    """A writable, self-cleaning directory inside the repo.
+
+    ``tmp_path`` is deliberately unused: on Windows the pytest basetemp cleanup runs once at
+    session end, and a sandboxed ``rmtree`` there surfaces as scary-looking noise.  A
+    repo-local directory that each test deletes itself is portable, and it keeps the suite
+    from ever touching a real ``theme.json`` next to ``app/main.py``.
+    """
+    root = PROJECT_ROOT / ".pytest-scratch"
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / uuid4().hex
+    path.mkdir(parents=True)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture
+def theme_file_env(scratch_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point ``NEO4J_THEME_PATH`` at a scratch file and return that path."""
+    from app.core.prefs import ENV_THEME_PATH
+
+    target = scratch_dir / "theme.json"
+    monkeypatch.setenv(ENV_THEME_PATH, str(target))
+    return target

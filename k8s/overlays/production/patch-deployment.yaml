@@ -8,6 +8,12 @@ spec:
   replicas: 2
   template:
     spec:
+      # Strategic merge matches volumes by name, so this replaces only the base
+      # emptyDir: the /data mount becomes the durable claim from pvc.yaml.
+      volumes:
+        - name: theme
+          persistentVolumeClaim:
+            claimName: neo4j-visualizer-theme
       # Soft spread: two pods on two nodes when the cluster allows it, and a schedulable
       # deployment on a single-node cluster.
       topologySpreadConstraints:

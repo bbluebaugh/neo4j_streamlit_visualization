@@ -92,3 +92,66 @@ checked at every step.
 
 Connectivity is still yours to verify — no Neo4j credentials exist in this project by
 design. The first command in the block above is the check.
+
+---
+
+## Phase 2 — charts and saved colours — 2026-12-05
+
+Additive work on the running app: a **Charts** tab and a **Colours** panel, with the
+palette persisted to a file. The Graph / Table / Cypher / Schema / Insights tabs, the
+config chain, the caps, the Cypher safety screen and every deployment shape are unchanged;
+the Charts tab issues no queries of its own, it charts what the other tabs already put in
+session state.
+
+Four design decisions, all taken deliberately:
+
+| Question | Decision |
+| --- | --- |
+| Charting library | **Altair / Vega-Lite** via `st.altair_chart` (pinned `altair<6,>=4.0`), so charts are declarative, theme-colourable, and streamlit-native. |
+| Where colours live | **`theme.json` next to the app**, git-ignored, path overridable by `NEO4J_THEME_PATH`; a volume is documented for every container shape. |
+| Where the charts live | A **new top-level Charts tab**, third in the row. |
+| What a heat map means | A **matrix of row-field × column-field counts**, not a projection. |
+
+What you get: Bar, Scatter, Heat map, Trend and Distribution over a query result, over
+graph nodes, or over graph relationships, each with field/aggregate/bins pickers, a
+count table, and a CSV export of the plotted rows. Colours: five presets (default, warm,
+cool, mono, colorblind), twelve label swatches, five chart-series slots, a heat ramp,
+edge/hover/ring/selected/background swatches, and Save / Revert / Reset. Saved colours
+survive a restart; the file never holds a secret.
+
+Gates, current tree (**81 files**): **392 tests, exit 0** · `ruff check .` 0 ·
+`ruff format --check .` 0 (`44 files already formatted`) · `compileall -q app scripts` 0 ·
+`kubectl kustomize` exit 0 for `k8s/base` (191 lines), `k8s/overlays/local` (191),
+`k8s/overlays/production` (300, with the `neo4j-visualizer-theme` PVC mounted at `/data`).
+`ENV_KEYS` is 28 (`NEO4J_THEME_PATH`, `NEO4J_THEME` added).
+
+Four real bugs, all found by running things, each with a test that fails without the fix:
+
+- **Heat map crashed** — `alt.Scale(colors=[low, high])` does not exist in altair 5.5.0.
+  A two-colour sequential ramp is `alt.Scale(type="linear", interpolate="rgb", range=[…])`.
+- **Distribution drew nothing** — its Field picker offered every column, so it opened on a
+  text column and the spec came back empty. It now offers the numeric columns (plus the
+  named fallback) first.
+- **Preset switch wiped unsaved edits** — the per-rerun theme reload reinstalled the file's
+  theme every run, so the preset picker looped and swatch edits vanished. The session now
+  carries a *dirty* flag: file wins while clean, session wins while edited, Save / Revert /
+  Reset clear it.
+- **Scatter and Trend with a colour-by field crashed** — `alt.Legend(symbolColor=…)` is
+  not a Vega-Lite legend parameter; the legend is built only when a colour-by field has
+  more than one group, which the per-kind tests did not reach. Now `symbolStrokeColor`,
+  and `test_a_scatter_coloured_by_a_field_draws_its_legend` covers the path.
+
+Against your live database (`neo4j://localhost:7687`, user `neo4j`, server
+`Neo4j/2026.10.2`, database `neo4j`, read-only): the boot probe connected in ~4.1 s; a real
+300-row query ran in ~4.2 s and the Charts tab drew from it; Bar over labels, Trend over
+`Movie.year` (23 buckets, sum), Distribution over `RATED.rating` (5 000 values, 12 bins,
+0.5–5), Scatter over year × rating (500 points, capped from 800), Heat map over
+`Genre` × `Movie.year` (11 × 8 cells, 1 495 records) all built specs with the documented
+notes; the graph path (`MATCH (a)-[r]->(m)`) yielded 74 nodes / 60 edges, `_degree`
+min 1 max 4, and relationship rows carrying `_type` = `ACTED_IN`. `Actor.born` is a
+Neo4j `DATE`, so a scatter on it correctly reports "no numbers" rather than plotting
+anything. A `theme.json` written into this folder by the app's own Save round-tripped
+identically, held 11 keys and no secret, and Reset deleted it.
+
+Connectivity is no longer unverified: these are observed runs, not intent. The first
+command in the block above remains the quickest check.

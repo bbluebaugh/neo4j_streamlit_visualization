@@ -21,9 +21,11 @@ import pytest
 from streamlit.proto.TextInput_pb2 import TextInput as TextInputProto
 from streamlit.testing.v1 import AppTest
 
+from app.core import charts, theme
 from app.db import driver as driver_module
+from app.db.results import QueryResult
 from app.state import DEFAULT_PARAMETERS, DEFAULT_QUERY, TABS
-from app.ui import explorer
+from app.ui import charts_tab, explorer
 
 ENTRY = str(Path(__file__).resolve().parent.parent / "app" / "main.py")
 
@@ -73,9 +75,17 @@ def test_the_app_boots_without_a_database(offline: None) -> None:
     assert app.exception == []
 
 
-def test_the_five_tabs_render_in_the_documented_order(offline: None) -> None:
+def test_the_six_tabs_render_in_the_documented_order(offline: None) -> None:
     app = boot()
-    assert [tab.label for tab in app.tabs] == list(TABS)
+    assert [tab.label for tab in app.tabs] == [
+        "Graph",
+        "Table",
+        "Charts",
+        "Cypher",
+        "Schema",
+        "Insights",
+    ]
+    assert list(TABS) == [tab.label for tab in app.tabs]
 
 
 def test_session_state_is_seeded_before_the_first_widget(offline: None) -> None:
@@ -259,3 +269,158 @@ def test_the_app_survives_a_second_rerun_with_its_state(offline: None) -> None:
     app.run()
     assert app.exception == []
     assert app.session_state["nv_query_text"] == DEFAULT_QUERY
+
+
+# ---- the charts tab -------------------------------------------------------------------
+
+CHART_COLUMNS = ["label", "title", "year", "rating", "genre"]
+
+
+def chart_result(rows: int = 40) -> QueryResult:
+    """A finished query, shaped the way the Cypher tab leaves one, for charts to read."""
+    return QueryResult(
+        columns=CHART_COLUMNS,
+        rows=[
+            [
+                "Movie" if index % 3 else "Person",
+                f"Title {index}",
+                1970 + (index % 25),
+                round(((index * 7) % 50) / 10.0, 1),
+                f"Genre {index % 4}",
+            ]
+            for index in range(rows)
+        ],
+        elapsed_ms=12.0,
+        record_count=rows,
+    )
+
+
+def with_result(app: AppTest) -> AppTest:
+    app.session_state["nv_result"] = chart_result()
+    app.run()
+    return app
+
+
+def test_the_charts_tab_is_empty_before_any_query_runs(offline: None) -> None:
+    app = boot()
+    text = " ".join(mark.value for mark in tab_of(app, "Charts").markdown)
+    assert "Nothing to chart yet" in text
+    assert "nv_chart_kind" not in widget_keys(app.selectbox)
+
+
+def test_the_charts_tab_offers_its_controls_for_a_finished_query(offline: None) -> None:
+    app = with_result(boot())
+    assert app.exception == []
+    assert list(app.selectbox(key="nv_chart_kind").options) == [
+        charts.kind_label(kind) for kind in charts.KINDS
+    ]
+    assert list(app.selectbox(key="nv_chart_source").options) == list(charts_tab.SOURCES)
+    assert {"Rows", "Fields"} <= {metric.label for metric in app.metric}
+
+
+@pytest.mark.parametrize("kind_label", ["Bar", "Scatter", "Heat map", "Trend", "Distribution"])
+def test_every_chart_kind_draws_without_an_exception(offline: None, kind_label: str) -> None:
+    app = with_result(boot())
+    app.selectbox(key="nv_chart_kind").set_value(kind_label)
+    app.run()
+    assert app.exception == []
+    assert len(app.get("arrow_vega_lite_chart")) == 1
+
+
+def test_a_scatter_coloured_by_a_field_draws_its_legend(offline: None) -> None:
+    """altair validates the legend's parameters only when a colour-by field puts one on
+    the chart, so this is the path a plain per-kind sweep never reaches."""
+    app = with_result(boot())
+    app.selectbox(key="nv_chart_kind").set_value("Scatter")
+    app.run()
+    app.selectbox(key="nv_chart_color_field").set_value("genre")
+    app.run()
+    assert app.exception == []
+    assert len(app.get("arrow_vega_lite_chart")) == 1
+
+
+def test_a_trend_split_by_a_series_field_draws_its_legend(offline: None) -> None:
+    app = with_result(boot())
+    app.selectbox(key="nv_chart_kind").set_value("Trend")
+    app.run()
+    app.selectbox(key="nv_chart_series_field").set_value("genre")
+    app.run()
+    assert app.exception == []
+    assert len(app.get("arrow_vega_lite_chart")) == 1
+
+
+def test_the_charts_tab_can_switch_to_a_loaded_graph(offline: None) -> None:
+    app = with_result(boot())
+    app.selectbox(key="nv_chart_source").set_value(charts_tab.SOURCE_NODES)
+    app.run()
+    assert app.exception == []
+    text = " ".join(mark.value for mark in tab_of(app, "Charts").markdown)
+    assert "Nothing to chart yet" in text or "nv_chart_field" in widget_keys(app.selectbox)
+
+
+# ---- the colour panel -----------------------------------------------------------------
+
+SAVED_KEYS = ("nv_ap_edge", "nv_ap_edge_hover", "nv_ap_ring", "nv_ap_background")
+
+
+def test_the_appearance_panel_offers_presets_and_swatches(
+    offline: None, theme_file_env: Path
+) -> None:
+    app = boot()
+    assert app.exception == []
+    assert list(app.selectbox(key="nv_ap_preset").options) == list(theme.preset_names())
+    assert set(SAVED_KEYS) <= widget_keys(app.color_picker)
+    assert app.color_picker(key="nv_ap_edge").value == theme.EDGE_COLOR
+    assert {"nv_ap_save", "nv_ap_revert", "nv_ap_reset"} <= widget_keys(app.button)
+
+
+def save_colours(app: AppTest, key: str, colour: str) -> AppTest:
+    """Pick a colour, then press Save, exactly as a user does."""
+    app.color_picker(key=key).set_value(colour)
+    app.run()
+    return click(app, "nv_ap_save")
+
+
+def test_a_saved_colour_is_written_to_the_theme_file(offline: None, theme_file_env: Path) -> None:
+    app = save_colours(boot(), "nv_ap_edge", "#ff0000")
+    assert app.exception == []
+    assert app.session_state["nv_theme"]["edge_color"] == "#ff0000"
+    assert any("Saved" in note.value for note in app.success)
+    saved = json.loads(theme_file_env.read_text(encoding="utf-8"))
+    assert saved["edge_color"] == "#ff0000"
+    assert "password" not in json.dumps(saved).lower()
+
+
+def test_a_reopened_app_reads_the_saved_colour_back(offline: None, theme_file_env: Path) -> None:
+    edited = save_colours(boot(), "nv_ap_edge", "#ff0000")
+    assert theme_file_env.exists()
+    assert edited.color_picker(key="nv_ap_edge").value == "#ff0000"
+
+    again = boot()
+    assert again.exception == []
+    assert again.color_picker(key="nv_ap_edge").value == "#ff0000"
+    assert again.session_state["nv_theme"]["edge_color"] == "#ff0000"
+
+
+def test_a_preset_switch_repaints_without_touching_the_file(
+    offline: None, theme_file_env: Path
+) -> None:
+    app = boot()
+    app.selectbox(key="nv_ap_preset").set_value("warm")
+    app.run()
+    # The preset is applied on that pass; the swatches repaint on the next one.
+    app.run()
+    assert app.exception == []
+    assert app.session_state["nv_theme"]["preset"] == "warm"
+    assert app.color_picker(key="nv_ap_edge").value == theme.preset_theme("warm").edge_color
+    assert not theme_file_env.exists()
+
+
+def test_resetting_the_colours_removes_the_theme_file(offline: None, theme_file_env: Path) -> None:
+    app = save_colours(boot(), "nv_ap_edge", "#ff0000")
+    assert theme_file_env.exists()
+
+    app = click(app, "nv_ap_reset")
+    assert app.exception == []
+    assert not theme_file_env.exists()
+    assert app.session_state["nv_theme"]["edge_color"] == theme.EDGE_COLOR

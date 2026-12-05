@@ -21,6 +21,9 @@ x-app-env: &app-env
   NEO4J_MAX_QUERY_ROWS: ${NEO4J_MAX_QUERY_ROWS:-1000}
   NEO4J_QUERY_TIMEOUT_SECS: ${NEO4J_QUERY_TIMEOUT_SECS:-30}
   NEO4J_LOG_LEVEL: ${NEO4J_LOG_LEVEL:-INFO}
+  # Saved colours live on the app-theme volume, mounted at /data below.
+  NEO4J_THEME_PATH: ${NEO4J_THEME_PATH:-/data/theme.json}
+  NEO4J_THEME: ${NEO4J_THEME:-default}
 
 services:
   app:
@@ -38,6 +41,10 @@ services:
       NEO4J_WAIT_SECS: "90"
     ports:
       - "${APP_PORT:-8501}:8501"
+    volumes:
+      # Colours saved in the sidebar "Colours" panel (NEO4J_THEME_PATH). Use a bind
+      # mount instead - ./theme:/data - to edit theme.json by hand.
+      - app-theme:/data
     extra_hosts:
       # Lets NEO4J_URI=bolt://host.docker.internal:7687 reach a Neo4j on the host (Linux).
       - "host.docker.internal:host-gateway"
@@ -104,6 +111,7 @@ services:
     restart: "no"
 
 volumes:
+  app-theme:
   neo4j-data:
   neo4j-logs:
   neo4j-import:

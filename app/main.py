@@ -1,4 +1,4 @@
-"""Streamlit entry point: page setup, sidebar, and the five tabs - in that order.
+"""Streamlit entry point: page setup, sidebar, and the six tabs - in that order.
 
 Boot order matters and is fixed:
 
@@ -7,9 +7,10 @@ Boot order matters and is fixed:
 2. ``st.set_page_config`` - Streamlit requires it before the first rendered element.
 3. ``theme.css()`` once, for the badges and metric cards every tab reuses.
 4. The sidebar owns connection state: probe, database picker, and the credential form when
-   browser configuration is allowed.
-5. Tabs in the order **Graph · Table · Cypher · Schema · Insights**, each a module whose
-   ``render(st, store)`` only reads the caches.
+   browser configuration is allowed; ``appearance`` adds the colour panel under it, and both
+   write through ``app.state`` so the active theme is the one every drawing reads.
+5. Tabs in the order **Graph · Table · Charts · Cypher · Schema · Insights**, each a module
+   whose ``render(st, store)`` only reads the caches.
 
 Nothing here touches Neo4j directly; the tabs call ``app.db`` through their modules, and
 ``app.state`` is the only writer of session state.  Run it with ``streamlit run app/main.py``
@@ -26,13 +27,23 @@ from app import __version__
 from app.core import theme
 from app.db import driver as driver_module
 from app.state import TABS, init_state
-from app.ui import connection, cypher_tab, graph_tab, insights_tab, schema_tab, table_tab
+from app.ui import (
+    appearance,
+    charts_tab,
+    connection,
+    cypher_tab,
+    graph_tab,
+    insights_tab,
+    schema_tab,
+    table_tab,
+)
 
 __all__ = ["main"]
 
 _TAB_MODULES = {
     "Graph": graph_tab,
     "Table": table_tab,
+    "Charts": charts_tab,
     "Cypher": cypher_tab,
     "Schema": schema_tab,
     "Insights": insights_tab,
@@ -86,6 +97,7 @@ def main() -> None:
     st.markdown(theme.css(), unsafe_allow_html=True)
 
     connection.render_sidebar(st, store)
+    appearance.render(st, store)
     _banner(store)
 
     tabs = st.tabs(list(TABS))

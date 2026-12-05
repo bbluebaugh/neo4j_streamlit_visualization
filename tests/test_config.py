@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from pathlib import Path
 
 import pytest
 
@@ -366,3 +367,64 @@ def test_env_keys_are_prefixed_and_unique() -> None:
     assert all(key.startswith(ENV_PREFIX) for key in ENV_KEYS)
     for key in ("NEO4J_URI", "NEO4J_PASSWORD", "NEO4J_READONLY", "NEO4J_CANVAS_NODE_CAP"):
         assert key in ENV_KEYS
+
+
+# ---------------------------------------------------------------------------------------
+# the colour-theme knobs
+# ---------------------------------------------------------------------------------------
+
+
+def test_the_theme_knobs_are_part_of_the_documented_environment() -> None:
+    assert "NEO4J_THEME_PATH" in ENV_KEYS
+    assert "NEO4J_THEME" in ENV_KEYS
+    assert len(ENV_KEYS) == 28
+
+
+def test_theme_settings_start_blank_and_are_trimmed() -> None:
+    plain = Settings.from_env({})
+    assert plain.theme_path == ""
+    assert plain.theme_name == ""
+    assert plain.theme_label == "default"
+
+    trimmed = Settings.from_env(
+        {"NEO4J_THEME_PATH": "  /data/theme.json ", "NEO4J_THEME": "  warm "}
+    )
+    assert trimmed.theme_path == "/data/theme.json"
+    assert trimmed.theme_name == "warm"
+    assert trimmed.theme_label == "warm"
+
+
+def test_the_theme_file_is_absolute_and_relative_paths_sit_next_to_the_app() -> None:
+    target = Path(HERE) / "theme.json"
+    explicit = Settings(uri="bolt://h:7687", theme_path=str(target))
+    assert explicit.theme_file == target
+
+    relative = Settings(uri="bolt://h:7687", theme_path="colours/theme.json")
+    assert relative.theme_file.is_absolute()
+    assert relative.theme_file.parent.name == "colours"
+
+    default = Settings(uri="bolt://h:7687")
+    assert default.theme_file == Path.cwd() / "theme.json"
+
+
+def test_a_theme_path_must_name_a_file_not_a_folder() -> None:
+    with pytest.raises(SettingsError, match="NEO4J_THEME_PATH is a directory"):
+        Settings(uri="bolt://h:7687", theme_path=HERE)
+    kept = Settings(uri="bolt://h:7687", theme_path="nowhere/theme.json")
+    assert kept.theme_path == "nowhere/theme.json"
+
+
+def test_safe_summary_reports_the_theme_and_still_hides_the_password() -> None:
+    settings = Settings(
+        uri="bolt://h:7687",
+        password="hunter2",
+        theme_name="warm",
+        theme_path=str(Path(HERE) / "theme.json"),
+    )
+    summary = settings.safe_summary()
+    assert summary["Theme"] == "warm"
+    assert summary["Theme file"] == str(Path(HERE) / "theme.json")
+    assert summary["Password"] == "<set>"
+    assert "hunter2" not in repr(summary)
+    assert len(summary) == 20
+    assert {"Theme", "Theme file", "Vis asset"} <= set(summary)

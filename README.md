@@ -1,8 +1,9 @@
 # Neo4j Graph Visualizer
 
 A read-only Streamlit app for exploring a Neo4j graph database: interactive graph canvas,
-table view, ad-hoc Cypher, schema browser and quick insights. The same code and the same
-configuration contract run in three ways:
+table view, charts (bar, scatter, heat map, trend, distribution), ad-hoc Cypher, schema
+browser and quick insights - plus a colour panel whose palette you save and reuse. The
+same code and the same configuration contract run in three ways:
 
 | Mode | Command | Config source |
 | --- | --- | --- |
@@ -35,8 +36,14 @@ python scripts/smoke_connect.py --schema
 python -m streamlit run app/main.py                                 # make run
 ```
 
-Then open <http://127.0.0.1:8501>. The sidebar holds the connection panel; the tabs are
-**Graph · Table · Cypher · Schema · Insights**.
+Then open <http://127.0.0.1:8501>. The sidebar holds the connection panel and a
+**Colours** expander; the tabs are
+**Graph · Table · Charts · Cypher · Schema · Insights**.
+
+The Charts tab plots whatever you have on screen - the last query result, or the nodes
+/ relationships of the loaded graph - and exports the plotted rows as CSV. The Colours
+panel recolours the graph and the charts and saves what you pick to a JSON file, so the
+palette is still there the next time the app starts.
 
 `make` works on Linux, macOS, WSL, Git-Bash and any machine where `make` is installed.
 Every target is a one-line wrapper around the `python -m ...` commands shown here, so
@@ -123,6 +130,22 @@ Streamlit's own server settings live in [.streamlit/config.toml](.streamlit/conf
 `STREAMLIT_*` env vars — that is how the container binds `0.0.0.0` and how Kubernetes
 serves under a path prefix. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
+### Colours and the saved theme
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `NEO4J_THEME` | `default` | starting preset: `default` · `warm` · `cool` · `mono` · `colorblind`; only seeds a session that has nothing saved |
+| `NEO4J_THEME_PATH` | `theme.json` in the working directory | where the **Colours** panel saves; must name a writable **file**, not a folder |
+
+The panel writes plain JSON - per-label node colours, the chart palette, edge / highlight /
+background colours, the heat-map ramp - and reads it back on start, so a palette survives
+closing the app. A saved file wins over `NEO4J_THEME`. The file is git-ignored, holds
+colours only (never a credential), and an unwritable path (read-only mount, missing
+directory) degrades to a caption and a warning in the panel instead of breaking the app.
+In containers it lives on a volume: `/data/theme.json` in Compose (named volume
+`app-theme`) and in Kubernetes (an `emptyDir` in the base, a `PersistentVolumeClaim` in
+the production overlay). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ---
 
 ## 3. Verifying a connection
@@ -155,24 +178,38 @@ app/
     graph.py         GraphData: nodes/edges, caps, merge, filters, CSV/JSON export
     safety.py        Cypher screening, identifier escaping, parameter sanitising
     render.py        vis-network HTML/JSON builder (no Python graph dependency)
-    theme.py         deterministic label -> colour mapping + legend
+    theme.py         label -> colour mapping, colour presets, the active theme
+    prefs.py         the saved theme file: atomic write, tolerant read, path rules
+    charts.py        rows -> tidy chart data (bar, scatter, heat, trend, histogram)
   db/                Neo4j-facing, returns dataclasses (no driver objects upstream)
     driver.py        driver registry, probe(), error classification -> hints
     schema.py        schema discovery for Neo4j 4.x / 5.x / Aura with graceful fallback
     queries.py       query builders for the Explorer and Cypher tabs (read-only)
     results.py       records/paths -> GraphData, table cell flattening
   ui/                Streamlit widgets, tabs, connection panel
+    connection.py    sidebar connection panel: the only place credentials are typed
+    explorer.py      Graph tab controls: search, expand, depth, filters, run
+    graph_tab.py     Graph tab canvas, legend, node/edge inspector, export
+    table_tab.py     Table tab: the last result as a table, plus CSV
+    charts_tab.py    Charts tab: Altair specs over the result or the loaded graph
+    cypher_tab.py    Cypher tab: statement + parameters, safety screen, result
+    schema_tab.py    Schema tab: labels, types, indexes, constraints, sample
+    insights_tab.py  Insights tab: counts, top labels, degrees, property stats
+    appearance.py    sidebar "Colours": presets, swatches, save / revert / reset
+    widgets.py       shared cells: empty states, metric rows, download buttons
 scripts/
   smoke_connect.py   connection + schema probe (exit code contract)
   seed_demo_graph.py demo graph for a scratch database (the only writer)
   fetch_vis_assets.py vendor vis-network for offline rendering
-tests/               281 offline tests (no Neo4j, no network)
+tests/               392 offline tests (no Neo4j, no network)
 docker/  docker-compose.yml  k8s/  Makefile  docs/
 ```
 
-Boundaries that keep the app testable: `core/` imports nothing from Streamlit or the
-driver; `db/` hands plain dataclasses upward; `ui/` and `main.py` are the only Streamlit
-importers; `state.py` owns session state. The suite runs with fakes in
+Boundaries that keep the app testable: `core/` imports nothing from Streamlit, the driver,
+Altair or pandas; `db/` hands plain dataclasses upward; `ui/` and `main.py` are the only
+Streamlit importers; `ui/charts_tab.py` is the only Altair and pandas importer, so the
+chart *shaping* in `core/charts.py` stays unit-testable with plain lists; `state.py` owns
+session state. The suite runs with fakes in
 [tests/conftest.py](tests/conftest.py) and drives the real page script through
 Streamlit's `AppTest` in [tests/test_app.py](tests/test_app.py).
 
@@ -195,14 +232,18 @@ The caps in §2 bound every generated query, and truncated results say so in the
 ## 5. Tests and quality gates
 
 ```powershell
-python -m pytest -q                       # make test       (281 tests, offline)
+python -m pytest -q                       # make test       (392 tests, offline)
 python -m ruff check .                    # make lint
 python -m ruff format --check .           # make fmt (check)
 python -m compileall -q app scripts
 ```
 
-No test needs a database, a network route, or a browser. If your environment blocks
-pytest's default temp directories, run:
+No test needs a database, a network route, or a browser. Beyond the tabs, the suite
+covers the theme file (atomic save, corrupt and oversized reads, path rules), the colour
+mapping, the chart shaping (row caps, bucketing, aggregates), the configuration contract
+(28 env keys), and full page boots through `AppTest` - including drawing every chart kind
+and saving a palette to disk. If your environment blocks pytest's default temp
+directories, run:
 
 ```powershell
 python -m pytest -q --basetemp="$env:TEMP\nv-tmp" -p no:cacheprovider
@@ -215,9 +256,14 @@ python -m pytest -q --basetemp="$env:TEMP\nv-tmp" -p no:cacheprovider
 ```powershell
 docker build -f docker/Dockerfile -t neo4j-visualizer:0.1.0 .      # make docker-build
 docker run --rm -p 8501:8501 `
+  -v neo4j-visualizer-theme:/data `
   -e NEO4J_URI=bolt://host.docker.internal:7687 `
   -e NEO4J_USER=neo4j -e NEO4J_PASSWORD=... neo4j-visualizer:0.1.0
 ```
+
+`/data` is the image's `NEO4J_THEME_PATH`: mount a volume there and the saved palette
+outlives the container, leave it out and the app still runs, keeping colours for the
+lifetime of the container only.
 
 Non-root (uid/gid 10001), read-friendly defaults, and a `HEALTHCHECK` on
 `/_stcore/health`. Compose covers three shapes (app only, app + Neo4j + seed, smoke
@@ -241,7 +287,9 @@ kubectl port-forward -n neo4j-visualizer svc/neo4j-visualizer 8501:8501
 
 Kustomize `base` + `overlays/local` (kind/minikube/k3d) and `overlays/production`
 (non-root, read-only root filesystem, `NetworkPolicy`, probes, ingress with sticky
-sessions, replica count). The image is byte-for-byte the one above.
+sessions, replica count, and a `PersistentVolumeClaim` at `/data` for the saved palette).
+The root filesystem is read-only, so every writable path is a volume: `/tmp`,
+`/home/appuser/.streamlit` and `/data`. The image is byte-for-byte the one above.
 
 `k8s/**/config.env` and `secret.env` are **`KEY=value`** files — kustomize's `envs:` loader
 is a `.env` parser, so YAML-style `KEY: value` lines silently produce an empty ConfigMap and
@@ -261,6 +309,15 @@ Details, secret handling, probes and rollback: [docs/DEPLOYMENT.md](docs/DEPLOYM
 - The app is a **reader**. It never issues writes; the seed script is a separate CLI tool.
 - Graph views are deliberately capped (browser rendering is the bottleneck, not Neo4j);
   use the Table/Insights tabs and your own Cypher for aggregate work.
+- Charts are Altair/Vega-Lite specs drawn by Streamlit itself: no CDN and no browser-side
+  download, and no extra plotting stack in the image (`altair` and `pandas` are declared
+  in `requirements.txt`).
+- Chart inputs are capped too (`5000` rows, `200` categories, `120` characters per cell):
+  a chart is a picture of the result you already fetched, not a second analytics engine.
+  The CSV export hands over the same shaped rows for heavier work.
+- The saved palette is one small JSON file of hex values at `NEO4J_THEME_PATH`. It is
+  git-ignored, never contains a credential, and a read-only location degrades to a
+  warning in the panel. In containers, put it on a volume (§6, §7).
 - The canvas needs the vis-network asset: CDN (default) or the vendored file for
   air-gapped use.
 - Neo4j 4.x, 5.x, Aura and AuraDS are targeted; schema discovery degrades per capability

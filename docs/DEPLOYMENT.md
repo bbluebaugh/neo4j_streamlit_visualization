@@ -26,7 +26,7 @@ environment on first use (`override=False`, so a real env var always wins). Set
 section with lower-case keys (`uri = "bolt://..."`); see
 [.streamlit/secrets.toml.example](../.streamlit/secrets.toml.example).
 
-The full variable list is §2 of [README.md](../README.md). Three rules that matter for
+The full variable list is §2 of [README.md](../README.md). Four rules that matter for
 deployment:
 
 - **Secrets never enter the image.** `.dockerignore` excludes `.env`, `.env.*`, and
@@ -38,6 +38,12 @@ deployment:
 - **`NEO4J_READONLY=true` is the default** and is enforced twice: keyword screening plus a
   `READ_ACCESS` session. Turning it off is the only way to let writes through, and the app
   prints a warning banner when you do.
+- **The saved colour palette needs exactly one writable path.** `NEO4J_THEME_PATH`
+  (default: `theme.json` in the working directory) is the only file the app ever writes,
+  and it holds hex colours - never a credential. The container image runs with a read-only
+  root filesystem, so it writes to `/data` there: mount a volume at `/data` (Compose names
+  one for you; the Kubernetes production overlay ships a claim). Without a mount the app
+  still runs, it just forgets the palette when the container goes away.
 
 ---
 
@@ -58,6 +64,11 @@ python -m streamlit run app/main.py                                 # make run
 `streamlit run app/main.py` and `python -m streamlit run app/main.py` are equivalent; use
 `python -m` whenever `streamlit` is not on `PATH` (a user-site install on Windows is a
 common case). The browser opens <http://127.0.0.1:8501>.
+
+Saving colours in the sidebar **Colours** panel writes `theme.json` next to the app
+(git-ignored, and Streamlit re-reads it on the next start). Point `NEO4J_THEME_PATH`
+somewhere else - a per-profile file, a roaming folder - to keep palettes per environment;
+`NEO4J_THEME=default|warm|cool|mono|colorblind` only seeds a session with nothing saved.
 
 Server overrides, without touching `.streamlit/config.toml`:
 
@@ -145,6 +156,12 @@ docker compose --profile neo4j --profile tools down   # make docker-down  keeps 
 `NEO4J_WAIT=true`/`NEO4J_WAIT_SECS=90` so the container waits for a fresh Neo4j. `APP_PORT`,
 `NEO4J_HTTP_PORT`, and `NEO4J_BOLT_PORT` move the published ports.
 
+Saved colours: `x-app-env` sets `NEO4J_THEME_PATH=/data/theme.json` (the image sets the
+same default) and the app service mounts the named volume `app-theme` at `/data`. Swap in a
+bind mount - `./theme:/data` - to edit `theme.json` by hand or version it in a repo. Plain
+`docker compose down` keeps the palette; `docker compose down -v` deletes the volume with
+it. The `seed` and `smoke` services do not touch `/data`.
+
 Checks:
 
 ```powershell
@@ -159,7 +176,8 @@ Invoke-WebRequest http://127.0.0.1:8501/_stcore/health
 ```
 k8s/base/       namespace, serviceaccount, deployment, service, config.env, secret.env.example
 k8s/overlays/local/         kind / minikube / k3d, host.docker.internal, CDN asset
-k8s/overlays/production/    2 replicas, registry image, ingress, NetworkPolicy, /neo4j base path
+k8s/overlays/production/    2 replicas, registry image, ingress, NetworkPolicy, /neo4j base
+                            path, and a PersistentVolumeClaim for the saved palette
 ```
 
 > **`config.env` and `secret.env` are `KEY=value` files**, consumed by kustomize's `envs:`
@@ -225,6 +243,7 @@ What the production overlay changes:
 | Connection | `NEO4J_ALLOW_BROWSER_CONFIG=false` (Secret-only credentials), `NEO4J_ENCRYPT=off` for the plain-`bolt` example; use `bolt+ssc://`/`neo4j+s://` for TLS |
 | Caps | 250 nodes, 700 edges, depth 2, 1000 rows, canvas 1200, query 20 s, connect 10 s |
 | Asset | `NEO4J_VIS_JS_PATH=/app/assets/vis-network/vis-network.min.js` (vendored, no CDN) |
+| Storage | the `theme` volume becomes PVC `neo4j-visualizer-theme` at `/data`; `NEO4J_THEME_PATH=/data/theme.json` |
 | NetworkPolicy | default-deny; ingress 8501 from `ingress-nginx`; egress 53 UDP/TCP, 7687 |
 | Ingress | nginx, `path: /neo4j`, TLS `neo4j-visualizer-tls`, cookie affinity `neo4jviz-affinity`, `proxy-http-version 1.1`, 3600 s timeouts |
 
@@ -236,11 +255,38 @@ kubectl -n neo4j-visualizer rollout history deployment/neo4j-visualizer
 kubectl delete -k k8s/overlays/production --ignore-not-found      # make k8s-delete
 ```
 
+### Storage: the saved palette
+
+The app writes exactly one file: the colour palette the sidebar **Colours** panel saves,
+at `NEO4J_THEME_PATH`.
+
+| Shape | Where it lives | Lifetime |
+| --- | --- | --- |
+| Manual run | `theme.json` in the working directory | until you delete it (git-ignored) |
+| Compose | named volume `app-theme`, mounted at `/data` | until `docker compose down -v` |
+| Kubernetes base / local | `emptyDir` at `/data` | the life of the pod |
+| Kubernetes production | claim `neo4j-visualizer-theme` at `/data` | until the claim is deleted |
+
+- The production claim asks for `ReadWriteMany` so both replicas share one palette. On a
+  storage class that only offers `ReadWriteOnce`, set `accessModes: [ReadWriteOnce]` in
+  `k8s/overlays/production/pvc.yaml` and `replicas: 1` in `patch-deployment.yaml` - a
+  visualiser is a per-session tool, so a single pod is the normal shape.
+- `fsGroup: 10001` makes a mounted directory writable by the app user, and the image owns
+  `/data`, so a plain `docker run` with no volume writes into the container layer and
+  forgets the palette when the container exits - which is fine for a throwaway container.
+- An unwritable path is not fatal: the panel names the reason and the app keeps serving on
+  the colours it resolved at start. `NEO4J_THEME_PATH` pointing at a directory *is* a
+  configuration error and is reported at startup (`... is a directory; give a file path`).
+- The file is plain JSON, colours only - no host, no user, no password - and every writer
+  is atomic (temp file + rename), so a crash mid-save leaves the previous palette intact.
+  Copy it between environments to ship a house style, or seed one with `NEO4J_THEME`.
+
 ### Security posture (all layers)
 
 - `runAsNonRoot`, uid/gid `10001`, `readOnlyRootFilesystem: true`, all capabilities dropped,
   `seccompProfile: RuntimeDefault`; the namespace is labelled `pod-security.kubernetes.io: restricted`.
-- The two paths the server writes (`/tmp`, `/home/appuser/.streamlit`) are `emptyDir` volumes.
+- The three paths the app writes (`/tmp`, `/home/appuser/.streamlit`, and `/data` for the
+  saved palette) are volumes; nothing else is writable.
 - `automountServiceAccountToken: false` — the app needs no Kubernetes API access.
 - `sessionAffinity: ClientIP` (10800 s) on the Service plus ingress cookie affinity, because
   Streamlit session state lives in one process. Scale out and a client reconnects to another

@@ -142,7 +142,28 @@ allowed by name.
 
 ---
 
-## 8. Test suite in a locked-down environment
+## 8. Charts and the saved palette
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Charts tab says there is nothing to plot | the tab charts what is already on screen: the last query result, or the loaded graph | run a query, or load a graph on the Graph tab, then choose **Query result** / **Graph nodes** / **Graph relationships** |
+| A chart area is blank, with a caption under the controls | the field picked has no values, or no numbers where numbers are required (Distribution, Trend) | pick another field; the caption names the one it rejected |
+| Scatter or Trend shows no chart | they need an **x** and a **y** | fill both pickers; colour and series stay optional |
+| Long text collapses into one bar | cell values are truncated at 120 characters, and only the top 200 categories are kept | aggregate in Cypher (`count`, `collect`, `apoc`) and chart the summary, then export the CSV |
+| Fewer categories than the data has | the axis cap folds the remainder into `(other)`, and the note under the chart says which axis was bucketed | by design; tighten the query filters if you need the tail |
+| The heat map is mostly `(other)` | both axes are bucketed independently, and a numeric axis is banded into ranges | pick lower-cardinality fields, or filter the rows first |
+| Colours do not survive a restart | the theme file is not writable, the container has no volume at `/data`, or the app was started from a different working directory | the panel prints the path under the buttons. Compose: `app-theme` volume; k8s base/local: `emptyDir` (pod lifetime only); production: the PVC. Locally `theme.json` sits next to the app |
+| "Saved …" appears, the file never changes | `NEO4J_THEME_PATH` points elsewhere (or at a directory, which startup rejects) | read the `Theme file:` caption, or the `Theme file` line in `scripts/smoke_connect.py` output |
+| A preset repaints, then reverts on the next start | the edit was never written; on start the file wins | press **Save**. Unsaved edits survive reruns, not restarts |
+| Everything is one colour | the series palette slots were all set to the same hex | **Reset** restores the preset colours, then re-pick |
+| Charts render as text, not a plot | Altair/Vega-Lite is missing from the interpreter running the app | `python -m pip install -r requirements.txt`; the image installs it, so this means a hand-built venv |
+
+The saved file is plain JSON of hex values: open it, diff it, copy it to another machine.
+Nothing in it is secret, so pasting it into an issue is safe — unlike the connection panel.
+
+---
+
+## 9. Test suite in a locked-down environment
 
 ```powershell
 python -m pytest -q --basetemp="$env:TEMP\nv-tmp" -p no:cacheprovider
@@ -162,7 +183,7 @@ python -m pytest -q --basetemp="$env:TEMP\nv-tmp" -p no:cacheprovider
 
 ---
 
-## 9. Making the app talk
+## 10. Making the app talk
 
 ```powershell
 $env:NEO4J_LOG_LEVEL = "DEBUG"
@@ -175,7 +196,7 @@ Driver logs go to the console; in a container, `docker compose logs -f app` and
 logger; the driver's own verbosity is a `neo4j` module logger you can raise in the same
 logger config.
 
-## 10. Escalation checklist
+## 11. Escalation checklist
 
 1. `smoke_connect.py --schema` output — paste the **category** line, never the password.
 2. `python scripts/smoke_connect.py --uri … --user … --password …` from the failing host

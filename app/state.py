@@ -23,9 +23,12 @@ from typing import Any
 import streamlit as st
 
 from app.config import Settings, SettingsError
+from app.core import theme as theme_lib
+from app.core.prefs import ThemeFile, load_theme_file
 
 __all__ = [
     "CREDENTIAL_KEYS",
+    "KEY_CHART_PREFS",
     "KEY_CONNECTION",
     "KEY_DATABASE",
     "KEY_DEPTH",
@@ -41,6 +44,10 @@ __all__ = [
     "KEY_SELECTED",
     "KEY_SETTINGS",
     "KEY_TAB",
+    "KEY_THEME",
+    "KEY_THEME_DIRTY",
+    "KEY_THEME_FILE",
+    "KEY_THEME_STATUS",
     "KEY_TYPES",
     "MAX_HISTORY",
     "TABS",
@@ -51,6 +58,7 @@ __all__ = [
     "get",
     "init_state",
     "key",
+    "load_theme",
     "pop",
     "record_history",
     "set_value",
@@ -78,6 +86,14 @@ KEY_ERRORS = "errors"
 KEY_CONNECTION = "connection_key"
 KEY_SEEDED = "seeded"
 KEY_OVERRIDES = "overrides"
+#: The colour theme as a JSON-safe dict, plus the file it came from and a one-shot
+#: message ("Saved to …") for the sidebar.  Colours only - never credentials.
+KEY_THEME = "theme"
+KEY_THEME_FILE = "theme_file"
+KEY_THEME_DIRTY = "theme_dirty"
+KEY_THEME_STATUS = "theme_status"
+#: Last chart configuration, so the Charts tab remembers what you were looking at.
+KEY_CHART_PREFS = "chart_prefs"
 
 #: Credential fields the sidebar may override at runtime (mirrors
 #: :meth:`app.config.Settings.replace_credentials`, plus the ``readonly`` switch).
@@ -95,7 +111,7 @@ CREDENTIAL_KEYS = (
 #: Most recent queries kept in the picker, newest first.
 MAX_HISTORY = 25
 
-TABS = ("Graph", "Table", "Cypher", "Schema", "Insights")
+TABS = ("Graph", "Table", "Charts", "Cypher", "Schema", "Insights")
 
 DEFAULT_QUERY = "MATCH (n)\nRETURN n\nLIMIT $limit"
 DEFAULT_PARAMETERS = '{\n  "limit": 25\n}'
@@ -119,6 +135,11 @@ DEFAULTS: dict[str, Any] = {
     KEY_ERRORS: [],
     KEY_SEEDED: False,
     KEY_OVERRIDES: {},
+    KEY_THEME: {},
+    KEY_THEME_FILE: {},
+    KEY_THEME_DIRTY: False,
+    KEY_THEME_STATUS: None,
+    KEY_CHART_PREFS: {},
 }
 
 #: Cached facts about the server behind the active connection.
@@ -214,6 +235,34 @@ def apply_overrides(settings: Settings, overrides: Mapping[str, Any] | None) -> 
     return settings
 
 
+def load_theme(store: Store) -> ThemeFile:
+    """Read the theme file, install it as the active theme, and cache what it said.
+
+    Called on every rerun: the active theme lives in module state, and a Streamlit
+    rerun may land in a fresh script context, so "read the file, set the theme" has to
+    happen each time - which also picks up an edit made outside the app.
+
+    Unsaved work in the colour panel wins over the file, so typing a colour survives
+    the rerun it triggers; ``Revert`` and ``Save`` hand control back to the file, and
+    the next rerun picks up anything edited outside the app.
+
+    A missing file is normal (first run): colours start from ``NEO4J_THEME`` when it
+    names a preset, and from the built-in palette otherwise.  A file that cannot be
+    parsed, is too big, or is not JSON is reported through *record* and the defaults
+    are used, so a damaged theme file can never stop the app from connecting.
+    """
+    settings = store.settings
+    record = load_theme_file(settings.theme_file)
+    if settings.theme_name and not record.exists:
+        preset = theme_lib.preset_theme(settings.theme_name)
+        record = dataclasses.replace(record, theme=preset)
+    if store.theme_dirty:
+        record = dataclasses.replace(record, theme=store.theme)
+    theme_lib.set_active_theme(record.theme)
+    store.set_theme(record.theme, record=record)
+    return record
+
+
 def _seed_defaults() -> None:
     for name, value in DEFAULTS.items():
         if key(name) not in st.session_state:
@@ -242,6 +291,7 @@ def init_state() -> Store:
         clear_data()
     set_value(KEY_CONNECTION, settings.connection_key)
     set_value(KEY_SETTINGS, settings)
+    load_theme(store)
     return store
 
 
@@ -424,6 +474,82 @@ class Store:
 
     def clear_errors(self) -> None:
         set_value(KEY_ERRORS, [])
+
+    # -- appearance ------------------------------------------------------------
+
+    @property
+    def theme(self) -> theme_lib.Theme:
+        """The active theme (the saved file's colours, repaired on the way in)."""
+        resolved, _issues = theme_lib.theme_from_json(get(KEY_THEME) or {})
+        return resolved
+
+    def set_theme(
+        self,
+        theme: theme_lib.Theme,
+        *,
+        record: ThemeFile | None = None,
+        unsaved: bool | None = None,
+    ) -> None:
+        """Store the theme as plain JSON, and refresh the file snapshot when given one.
+
+        *unsaved* tracks the panel: ``True`` marks colours that are only in this
+        session, ``False`` means the file and the session agree, and ``None`` leaves
+        the flag alone (the per-rerun reload).
+        """
+        set_value(KEY_THEME, theme.to_json())
+        if unsaved is not None:
+            set_value(KEY_THEME_DIRTY, bool(unsaved))
+        if record is not None:
+            self.set_theme_file(record)
+
+    @property
+    def theme_dirty(self) -> bool:
+        """True while the panel holds colours that were never written to the file."""
+        return bool(get(KEY_THEME_DIRTY))
+
+    def set_theme_dirty(self, dirty: bool) -> None:
+        set_value(KEY_THEME_DIRTY, bool(dirty))
+
+    @property
+    def theme_file(self) -> dict[str, Any]:
+        """Snapshot of the theme file: path, exists, writable, status, issues."""
+        return dict(get(KEY_THEME_FILE, {}) or {})
+
+    def set_theme_file(self, record: ThemeFile) -> None:
+        set_value(
+            KEY_THEME_FILE,
+            {
+                "path": str(record.path),
+                "exists": bool(record.exists),
+                "writable": bool(record.writable),
+                "status": record.status,
+                "issues": list(record.issue_texts()),
+            },
+        )
+
+    def set_theme_status(self, text: str, kind: str = "ok") -> None:
+        """A one-shot line for the sidebar after a save/reset ("Saved to …")."""
+        set_value(KEY_THEME_STATUS, {"text": str(text), "kind": str(kind)})
+
+    def pop_theme_status(self) -> dict[str, Any] | None:
+        """Read and clear the one-shot status (so it shows once, after the action)."""
+        status = get(KEY_THEME_STATUS)
+        set_value(KEY_THEME_STATUS, None)
+        return status if isinstance(status, Mapping) else None
+
+    # -- charts ----------------------------------------------------------------
+
+    @property
+    def chart_prefs(self) -> dict[str, Any]:
+        """Last chart configuration, so switching tabs does not reset the chart."""
+        return dict(get(KEY_CHART_PREFS, {}) or {})
+
+    def remember_chart(self, **changes: Any) -> dict[str, Any]:
+        """Merge chart picker values into the session's last-used configuration."""
+        prefs = self.chart_prefs
+        prefs.update({name: value for name, value in changes.items() if value is not None})
+        set_value(KEY_CHART_PREFS, prefs)
+        return prefs
 
     @property
     def seeded(self) -> bool:

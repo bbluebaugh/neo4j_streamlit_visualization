@@ -6,6 +6,10 @@
 k8s/base/secret.env
 k8s/overlays/*/secret.env
 
+# colours the app saves at runtime (theme.json in the working directory)
+theme.json
+*.nv-tmp
+
 # python
 __pycache__/
 *.py[cod]
@@ -13,6 +17,7 @@ __pycache__/
 venv/
 .pytest_cache/
 .pytest-tmp/
+.pytest-scratch/
 pytest-cache-files-*/
 .nv-env-tmp/
 .ruff_cache/
