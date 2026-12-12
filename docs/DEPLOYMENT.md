@@ -318,4 +318,6 @@ reports the base's `securityContext`, capabilities, and namespace as missing, wh
 findings nobody can act on. Pointed at the render it reports on the object `kubectl apply -k`
 sends, which is the thing that has the security posture — so a finding there means a real pod
 is wrong, and an empty report means the deployed pods are clean. The same two commands are
-the manual check, and `scan-rendered/` is git-ignored.
+the manual check, and `scan-rendered/` is git-ignored. When a merge touches this workflow,
+keep the render step and the dependency scan's `skip-dirs: k8s`: they are what keep the
+fragment findings from coming back.

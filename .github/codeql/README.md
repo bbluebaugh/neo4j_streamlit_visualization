@@ -21,6 +21,28 @@ whole-repository analysis keeps running. Nothing in this directory breaks the cu
 scans, which is the point: switching is a deliberate, reversible click, not a merge that
 silently changes what is analysed.
 
+## Two routes read this file — pick one
+
+- **The default setup**, switched as above, reads `.github/codeql/codeql-config.yml` by
+  itself. No workflow file is involved.
+- **A committed workflow** reads it only if the workflow says so. The CodeQL workflow on
+  `new-visualizations-patch` (`.github/workflows/codeql.yml`) analyzes the whole repository
+  as written; one line in its `init` step points it at this config:
+
+  ```yaml
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          configuration-file: .github/codeql/codeql-config.yml
+  ```
+
+  Then turn the default setup off, in the same Settings page. A default setup and a
+  workflow both enabled analyze the same commit twice and raise the alerts twice.
+
+`paths:` is the part of this file that matters on either route: `tests/` leaves the
+analysis, the shipped code stays in it.
+
 ## The follow-up: `models/`
 
 `py/clear-text-logging-sensitive-data` is name-driven: a value that flows out of a field
