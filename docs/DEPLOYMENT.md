@@ -302,3 +302,22 @@ The suite needs no Neo4j, no network, and no browser. In a sandbox that blocks p
 default temp area, use `python -m pytest -q --basetemp="$env:TEMP\nv-tmp" -p
 no:cacheprovider`; the flags keep `.pytest-tmp/`, `.nv-env-tmp/`, and
 `pytest-cache-files-*/` out of the working tree (all three are also git-ignored).
+
+### What the security scan reads
+
+`.github/workflows/security-scan.yml` renders the overlays and scans what comes back:
+
+```bash
+kubectl kustomize k8s/overlays/local      > scan-rendered/local.yaml   # needs no cluster
+kubectl kustomize k8s/overlays/production > scan-rendered/production.yaml
+```
+
+A kustomize patch is not a manifest. It carries only the fields an overlay changes, and the
+scanner sees a file, not the merge: pointed at `k8s/overlays/*/patch-deployment.yaml` it
+reports the base's `securityContext`, capabilities, and namespace as missing, which is
+findings nobody can act on. Pointed at the render it reports on the object `kubectl apply -k`
+sends, which is the thing that has the security posture — so a finding there means a real pod
+is wrong, and an empty report means the deployed pods are clean. The same two commands are
+the manual check, and `scan-rendered/` is git-ignored. When a merge touches this workflow,
+keep the render step and the dependency scan's `skip-dirs: k8s`: they are what keep the
+fragment findings from coming back.

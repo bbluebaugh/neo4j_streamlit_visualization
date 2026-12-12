@@ -31,3 +31,6 @@ assets/vis-network/*.map
 *.json
 !k8s/**/*.json
 .DS_Store
+
+# rendered manifests (scanned by .github/workflows/security-scan.yml)
+scan-rendered/

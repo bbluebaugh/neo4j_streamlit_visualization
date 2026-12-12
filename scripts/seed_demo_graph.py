@@ -245,7 +245,8 @@ def main(argv: list[str] | None = None) -> int:
                 remaining = session.run(COUNT_STATEMENT).single()["total"]
                 print(f"demo graph now has {remaining} {DEMO_LABEL} nodes")
     except Exception as exc:  # noqa: BLE001 - report the server's own message
-        print(f"seed failed: {driver_module.scrub_secrets(str(exc))}", file=sys.stderr)
+        # Redacted and capped: a driver failure quotes the connection string it used.
+        print(f"seed failed: {driver_module.safe_error_text(exc)}", file=sys.stderr)
         print(
             "The account needs write access on the target database, and the app's read-only "
             "gate must be lifted (NEO4J_READONLY=false) for the visualizer to show this data "

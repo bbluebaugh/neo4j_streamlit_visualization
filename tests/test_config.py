@@ -259,6 +259,23 @@ def test_safe_summary_never_leaks_the_password() -> None:
     assert summary["Vis asset"]
 
 
+def test_safe_summary_password_row_is_one_of_two_literals() -> None:
+    """The row is chosen by the password, and is never built out of it.
+
+    A clear-text-logging scanner follows values that flow out of a field named
+    ``password`` to every print they reach.  This summary is printed by the sidebar,
+    by ``scripts/smoke_connect.py``, and in the connect log, so both of its possible
+    values are string constants: the reader of the summary learns the same fact as
+    before, and carries no password-derived text.
+    """
+    summary = Settings(uri="bolt://h:7687", password="hunter2").safe_summary()
+    assert summary["Password"] == "<set>"
+    assert Settings(uri="bolt://h:7687", password="").safe_summary()["Password"] == "<NOT SET>"
+    for name, value in summary.items():
+        assert "hunter2" not in value, name
+        assert "hunter2" not in str(type(value)), name
+
+
 def test_as_dict_is_the_full_record_and_for_plumbing_only() -> None:
     settings = Settings(uri="bolt://h:7687", password="hunter2")
     payload = settings.as_dict()

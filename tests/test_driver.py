@@ -44,6 +44,28 @@ def test_scrub_secrets_removes_credentials_from_uris_and_messages() -> None:
     assert "bolt://localhost:7687" in D.scrub_secrets("bolt://localhost:7687")
 
 
+def test_safe_error_text_redacts_collapses_and_bounds() -> None:
+    """One line, no credentials, no wall of text - what the scripts print on failure."""
+    failure = RuntimeError(
+        "Auth failed for user neo4j\npassword=hunter2 against bolt://neo4j:hunter2@db:7687"
+    )
+    line = D.safe_error_text(failure)
+    assert "hunter2" not in line
+    assert line.count("\n") == 0
+    assert "Auth failed for user neo4j" in line
+    assert len(line) <= D.MAX_ERROR_CHARS
+
+
+def test_safe_error_text_cuts_long_server_replies_with_an_ellipsis() -> None:
+    line = D.safe_error_text("boom " * 400)
+    assert len(line) == D.MAX_ERROR_CHARS
+    assert line.endswith("…")
+
+
+def test_safe_error_text_survives_an_exception_with_no_message() -> None:
+    assert D.safe_error_text(RuntimeError()) == ""
+
+
 def test_describe_error_names_the_exception_and_scrubs_the_message() -> None:
     text = D.describe_error(fakes.auth_error("password=hunter2 for neo4j"))
     assert "AuthError" in text
