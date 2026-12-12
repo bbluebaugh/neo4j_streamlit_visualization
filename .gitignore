@@ -36,3 +36,4 @@ assets/vis-network/*.map
 *.json
 !k8s/**/*.json
 .DS_Store
+Thumbs.db
