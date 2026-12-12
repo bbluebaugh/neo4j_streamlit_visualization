@@ -37,6 +37,7 @@ __all__ = [
     "open_driver",
     "probe",
     "reset_default_registry",
+    "safe_error_text",
     "session_for",
 ]
 
@@ -182,6 +183,26 @@ def scrub_secrets(text: str) -> str:
     """Remove anything that looks like a password from a message."""
     cleaned = _PASSWORD_PATTERN.sub(r"\1***", text or "")
     return _CREDENTIAL_URI_PATTERN.sub(r"\1\2:***@", cleaned)
+
+
+MAX_ERROR_CHARS = 240
+
+
+def safe_error_text(value: BaseException | str, *, limit: int = MAX_ERROR_CHARS) -> str:
+    """One bounded, credential-free line from a failure: an exception, or the server's
+    own text as stored by a partial read.
+
+    The server's words are the only useful clue to an auth, TLS, routing, or
+    permission problem, so the scripts and the sidebar print them.  Driver failures
+    quote the connection string, so the text goes through :func:`scrub_secrets` -
+    this project's redactor, declared as a sanitizer for the code scanner under
+    ``codeql/`` - is collapsed onto one line, and is cut to ``limit`` characters so a
+    stack of server detail never lands in a log.
+    """
+    text = scrub_secrets(" ".join(str(value).split()))
+    if len(text) > limit:
+        return text[: limit - 1] + "…"
+    return text
 
 
 @dataclass

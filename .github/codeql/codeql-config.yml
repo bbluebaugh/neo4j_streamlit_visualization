@@ -1,0 +1,21 @@
+# CodeQL configuration for the neo4j-visualizer app.
+#
+# GitHub's default CodeQL setup analyses the whole repository, so the Python analysis
+# walks the tests, the fixtures, and the deployment files as well as the shipped code.
+# This file is what GitHub reads when the repository is switched to "CodeQL with custom
+# configuration" (Settings -> Code security and analysis -> Code scanning); see
+# README.md next to it for the switch and for what to expect afterwards.
+name: neo4j-visualizer
+
+# The app and its command-line entry points.  `tests/` is deliberately out: it imports
+# every code path with made-up credentials, and a finding there describes a fixture, not
+# something that ships.  Deployment YAML is scanned by Trivy in
+# .github/workflows/security-scan.yml, on the rendered manifests.
+paths:
+  - app
+  - scripts
+
+# Model extensions live in a pack of their own so the config above works with, or
+# without, them.  See README.md before enabling: an unparseable pack stops the analysis.
+# model-packs:
+#   - uses: ./.github/codeql/models

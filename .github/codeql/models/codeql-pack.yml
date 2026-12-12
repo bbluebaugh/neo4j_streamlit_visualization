@@ -1,0 +1,18 @@
+name: local/neo4j-visualizer-models
+version: 0.0.0
+description: >-
+  Declares this repository's own redactor to the Python data-flow analyses, so text that
+  has passed through it stops counting as credential material on its way to a print.
+role: extension
+
+extensions:
+  - addsTo:
+      pack: codeql/python-all
+      extensible: sanitizerModel
+    data:
+      # app/db/driver.py.  safe_error_text() returns scrub_secrets()'s output, collapsed
+      # onto one line and truncated, so what it hands back carries no credential: the
+      # scripts print a driver failure through it.  "sanitizer" stops taint and value
+      # flow, which is what py/clear-text-logging-sensitive-data follows.
+      - ["app.db.driver", "Module", "safe_error_text", "", "sanitizer", "manual"]
+      - ["app.db.driver", "Module", "scrub_secrets", "", "sanitizer", "manual"]

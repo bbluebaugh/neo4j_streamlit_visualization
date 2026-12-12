@@ -37,3 +37,6 @@ assets/vis-network/*.map
 !k8s/**/*.json
 .DS_Store
 Thumbs.db
+
+# rendered manifests (scanned by .github/workflows/security-scan.yml)
+scan-rendered/

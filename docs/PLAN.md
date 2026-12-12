@@ -139,11 +139,18 @@ install_shutdown_hook()                       # idempotent; closes on interprete
 classify_exception(exc) -> (category, hints)  # categories: unreachable · auth · tls ·
                                               # config · database · query · server · unknown
 describe_error(exc) -> str                    # one-line, secret-free
+safe_error_text(value, *, limit=240) -> str    # scrub_secrets · one line · capped
 ```
 
 Hints must name the fix: auth ⇒ "check `NEO4J_USER`/`NEO4J_PASSWORD`"; tls ⇒ "`bolt+s://`
 for a valid certificate, `bolt+ssc://` for self-signed"; database ⇒ "list
 `show databases` and set `NEO4J_DATABASE`". Messages never echo the password.
+
+`safe_error_text` is the boundary the scripts use when they print a driver's own words:
+driver failures quote the connection string they used, so anything reaching a `print` goes
+through the redactor first. CodeQL follows values out of a field named `password` and cannot
+see through a function of ours, which is why `.github/codeql/models` declares this one
+(see `.github/codeql/README.md`).
 
 ### `app/db/results.py`
 
@@ -227,7 +234,9 @@ sidebar, and only when `allow_browser_config` is true. `main.py` is `main()` +
 ### `scripts/`
 
 `smoke_connect.py` (exit 0 ok · 1 connect failure · 2 bad config; prints
-`safe_summary()` then, with `--schema`, a schema digest; never prints the password),
+`safe_summary()` then, with `--schema`, a schema digest; `--json` dumps that summary plus
+the probe, so the output is safe to paste into a ticket; failures print one line through
+`driver.safe_error_text`),
 `seed_demo_graph.py` (`--yes` required to write, `--clean` removes the
 `Neo4jVizDemo`-labelled graph, idempotent), `fetch_vis_assets.py`
 (`--url`/`--out`, writes `assets/vis-network/vis-network.min.js`). Each script

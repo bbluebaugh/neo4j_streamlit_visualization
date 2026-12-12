@@ -18,25 +18,58 @@ jobs:
     name: Scan Python, Docker, and Kubernetes
     runs-on: ubuntu-latest
     steps:
-      # v5: v4 runs on Node.js 20, which GitHub deprecated and now forces onto Node.js 24.
       - name: Checkout repository code
         uses: actions/checkout@v5
 
-      # Pinned to a release instead of @master so the scan is reproducible and cannot
-      # change underneath the build.
-      - name: Run Trivy vulnerability and misconfiguration scanner
+      - name: Render the manifests that actually deploy
+        # Trivy reads the files it is handed.  `k8s/overlays/*/patch-deployment.yaml` is a
+        # kustomize *fragment*: it carries only the fields an overlay changes, and the rest
+        # arrives from `k8s/base` at apply time.  Scanned on its own, a patch looks like a
+        # Deployment with no securityContext, no capabilities, and no namespace - which is
+        # every Kubernetes finding this scan used to report, against a pod that sets all of
+        # them.  `kubectl kustomize` needs no cluster, and what it prints is exactly what
+        # `kubectl apply -k` sends to the API server, so this is the deployable object.
+        run: |
+          set -euo pipefail
+          mkdir -p scan-rendered
+          for overlay in local production; do
+            kubectl kustomize "k8s/overlays/${overlay}" > "scan-rendered/${overlay}.yaml"
+          done
+          test -s scan-rendered/local.yaml
+          test -s scan-rendered/production.yaml
+
+      - name: Scan dependencies and the container build
         uses: aquasecurity/trivy-action@0.36.0
         with:
           scan-type: 'fs'
           scan-ref: '.'
+          # k8s/ holds kustomize fragments, not manifests; scan-rendered/ holds the renders.
+          skip-dirs: 'k8s'
           scanners: 'vuln,misconfig'
           format: 'sarif'
-          output: 'trivy-results.sarif'
+          output: 'trivy-deps.sarif'
           severity: 'CRITICAL,HIGH'
 
-      # v4: codeql-action v3 is deprecated in December 2026.
-      - name: Upload Trivy scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4
-        if: always()
+      - name: Scan the rendered Kubernetes manifests
+        uses: aquasecurity/trivy-action@0.36.0
         with:
-          sarif_file: 'trivy-results.sarif'
+          scan-type: 'config'
+          scan-ref: 'scan-rendered'
+          scanners: 'misconfig'
+          format: 'sarif'
+          output: 'trivy-k8s.sarif'
+          # The base manifest's guards are warnings and notes upstream, so report below HIGH
+          # here: a finding in a rendered pod is a finding about a pod that will run.
+          severity: 'CRITICAL,HIGH,MEDIUM,LOW'
+
+      - name: Upload dependency findings to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('trivy-deps.sarif') != ''
+        with:
+          sarif_file: 'trivy-deps.sarif'
+
+      - name: Upload Kubernetes findings to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('trivy-k8s.sarif') != ''
+        with:
+          sarif_file: 'trivy-k8s.sarif'

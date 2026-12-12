@@ -389,13 +389,18 @@ class Settings:
     def safe_summary(self) -> dict[str, str]:
         """Ordered, secret-free summary.  Rendered by the sidebar, printed by the
         smoke script, logged on connect - the password never appears here."""
-        password_state = "set" if self.password else "NOT SET"
+        # Both branches are string literals.  The row reports a fact about the
+        # configuration, and nothing in this dict is assembled from the password, so
+        # every consumer of the summary - sidebar, smoke script, connect log, the
+        # probe payload this script prints as JSON - prints values that cannot carry
+        # credential text.
+        password_state = "<set>" if self.password else "<NOT SET>"
         summary = {
             "URI": self.uri,
             "Scheme": self.scheme,
             "Server": self.server_description,
             "User": self.user,
-            "Password": f"<{password_state}>",
+            "Password": password_state,
             "Database": self.database_label,
             "Encryption": self.encrypt_effective or f"implied by {self.scheme}://",
             "CA certificate": self.ca_cert_file or "-",
