@@ -27,16 +27,9 @@ from html import escape as _html_escape
 from pathlib import Path
 from typing import Any
 
+from app.core import theme as theme_lib
 from app.core.graph import GraphData, Node, coerce_property
-from app.core.theme import (
-    CSS,
-    EDGE_COLOR,
-    EDGE_HIGHLIGHT,
-    HIGHLIGHT_COLOR,
-    SELECTED_COLOR,
-    badge,
-    color_for_label,
-)
+from app.core.theme import CSS, badge
 
 __all__ = [
     "DEFAULT_VIS_JS_URL",
@@ -140,32 +133,45 @@ def vis_source_from(path: str | None, url: str = DEFAULT_VIS_JS_URL) -> VisSourc
 # ---------------------------------------------------------------------------------------
 
 
-def _node_color(label: str) -> dict[str, str]:
-    fill = color_for_label(label)
+def _theme(theme: theme_lib.Theme | None = None) -> theme_lib.Theme:
+    """The theme to draw with: the one passed in, else the app's active theme.
+
+    The default is the built-in palette, so a caller that passes nothing renders
+    exactly what it always rendered.
+    """
+    return theme if theme is not None else theme_lib.active_theme()
+
+
+def _node_color(label: str, theme: theme_lib.Theme | None = None) -> dict[str, str]:
+    colors = _theme(theme)
+    fill = colors.color_for(label)
     return {
         "background": fill,
-        "border": "#14161a",
-        "highlight": {"background": HIGHLIGHT_COLOR, "border": "#14161a"},
-        "hover": {"background": fill, "border": SELECTED_COLOR},
+        "border": colors.background,
+        "highlight": {"background": colors.highlight_color, "border": colors.background},
+        "hover": {"background": fill, "border": colors.selected_color},
     }
 
 
 def build_vis_datasets(
     nodes: Sequence[Mapping[str, Any]],
     edges: Sequence[Mapping[str, Any]],
+    *,
+    theme: theme_lib.Theme | None = None,
 ) -> tuple[str, str]:
     """``(nodes_js, edges_js)``: JS literals for ``new vis.DataSet(...)``.
 
     Colours are resolved server-side (Python owns the palette) so the JS stays dumb and
     the legend, the canvas and the schema tab agree.
     """
+    colors = _theme(theme)
     node_items: list[dict[str, Any]] = []
     for node in nodes:
         label = str(node.get("group") or "(unlabelled)")
         item = dict(node)
         item["id"] = str(node.get("id", ""))
         item["group"] = label
-        item["color"] = _node_color(label)
+        item["color"] = _node_color(label, colors)
         node_items.append(item)
     edge_items: list[dict[str, Any]] = []
     for edge in edges:
@@ -176,23 +182,31 @@ def build_vis_datasets(
         item["from"] = str(edge.get("from", ""))
         item["to"] = str(edge.get("to", ""))
         item["color"] = {
-            "color": EDGE_COLOR,
-            "highlight": EDGE_HIGHLIGHT,
-            "hover": EDGE_HIGHLIGHT,
+            "color": colors.edge_color,
+            "highlight": colors.edge_highlight,
+            "hover": colors.edge_highlight,
             "opacity": 0.85,
         }
         edge_items.append(item)
     return _json_js(node_items), _json_js(edge_items)
 
 
-def graph_options(*, seeded_id: str | None = None, physics: bool = True) -> str:
+def graph_options(
+    *, seeded_id: str | None = None, physics: bool = True, theme: theme_lib.Theme | None = None
+) -> str:
     """The vis-network options literal (physics tuned for ≤ ~1200 nodes)."""
+    colors = _theme(theme)
     options: dict[str, Any] = {
         "autoResize": True,
         "nodes": {
             "shape": "dot",
             "size": 13,
-            "font": {"color": "#e8eaf0", "size": 12, "face": "sans-serif", "strokeWidth": 0},
+            "font": {
+                "color": colors.text_color(colors.background),
+                "size": 12,
+                "face": "sans-serif",
+                "strokeWidth": 0,
+            },
             "borderWidth": 1.5,
             "shadow": False,
         },
@@ -200,7 +214,12 @@ def graph_options(*, seeded_id: str | None = None, physics: bool = True) -> str:
             "width": 1.4,
             "selectionWidth": 2.4,
             "smooth": {"enabled": True, "type": "continuous", "roundness": 0.35},
-            "font": {"color": "#9aa3b2", "size": 10, "align": "middle", "background": "#14161a"},
+            "font": {
+                "color": "#9aa3b2",
+                "size": 10,
+                "align": "middle",
+                "background": colors.background,
+            },
         },
         "layout": {"improvedLayout": False, "randomize": False},
         "physics": {
@@ -248,7 +267,7 @@ _PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 __ASSET__
 <style>
-html, body { margin: 0; padding: 0; height: 100%; background: #14161a; color: #e8eaf0;
+html, body { margin: 0; padding: 0; height: 100%; background: __BG__; color: __FG__;
              font-family: "Source Sans Pro", "Segoe UI", Arial, sans-serif; }
 __CSS__
 #wrap { display: flex; flex-direction: column; height: 100vh; }
@@ -398,8 +417,11 @@ __CSS__
 """
 
 
-def _legend_html(graph: GraphData, edge_limit: int = 8) -> str:
+def _legend_html(
+    graph: GraphData, edge_limit: int = 8, theme: theme_lib.Theme | None = None
+) -> str:
     """Legend inside the iframe (the page must stand on its own)."""
+    colors = _theme(theme)
     labels = list(graph.label_counts().items())[:12]
     types = list(graph.type_counts().items())[:edge_limit]
     items = [badge(label, count) for label, count in labels]
@@ -409,7 +431,8 @@ def _legend_html(graph: GraphData, edge_limit: int = 8) -> str:
         )
     for name, count in types:
         items.append(
-            f'<span class="nv-item"><span class="nv-swatch" style="border-color:{EDGE_COLOR}"></span>'
+            f'<span class="nv-item"><span class="nv-swatch" '
+            f'style="border-color:{colors.edge_color}"></span>'
             f'{escape(name)} <span class="nv-count">{count}</span></span>'
         )
     return "".join(items)
@@ -437,17 +460,19 @@ def render_graph_html(
     stats: str = "",
     notes: Sequence[str] = (),
     graph: GraphData | None = None,
+    theme: theme_lib.Theme | None = None,
 ) -> str:
     """The standalone page: datasets + options inlined, asset inlined or referenced."""
+    colors = _theme(theme)
     source = vis_source or VisSource(kind="cdn", url=DEFAULT_VIS_JS_URL)
-    nodes_js, edges_js = build_vis_datasets(nodes, edges)
+    nodes_js, edges_js = build_vis_datasets(nodes, edges, theme=colors)
     if source.kind == "local":
         asset = f"<script>\n{source.payload}\n</script>"
     else:
         asset = f'<script src="{escape(source.url)}" crossorigin="anonymous"></script>'
     height = max(_MIN_CANVAS_HEIGHT, min(int(height), _MAX_CANVAS_HEIGHT))
     model = graph if graph is not None else None
-    legend_html = legend or (_legend_html(model) if model is not None else "")
+    legend_html = legend or (_legend_html(model, theme=colors) if model is not None else "")
     stats_html = stats or (_stats_html(model, source, notes) if model is not None else "")
     page = (
         _PAGE.replace("__ASSET__", asset)
@@ -456,15 +481,24 @@ def render_graph_html(
         .replace("__STATS__", stats_html)
         .replace("__NODES__", nodes_js)
         .replace("__EDGES__", edges_js)
-        .replace("__OPTIONS__", graph_options(seeded_id=seeded_id))
+        .replace("__OPTIONS__", graph_options(seeded_id=seeded_id, theme=colors))
         .replace("__SEEDED__", _json_js(str(seeded_id)) if seeded_id else "null")
         .replace("__NODE_COUNT__", str(len(nodes)))
+        .replace("__BG__", colors.background)
+        .replace("__FG__", colors.text_color(colors.background))
     )
     return page
 
 
-def render_legend(graph: GraphData, *, max_labels: int = 12, max_types: int = 8) -> str:
+def render_legend(
+    graph: GraphData,
+    *,
+    max_labels: int = 12,
+    max_types: int = 8,
+    theme: theme_lib.Theme | None = None,
+) -> str:
     """The legend the Graph tab shows under the canvas (also used inside the iframe)."""
+    colors = _theme(theme)
     counts = graph.label_counts()
     types = graph.type_counts()
     parts = [_badge_row(label, count) for label, count in list(counts.items())[:max_labels]]
@@ -474,7 +508,7 @@ def render_legend(graph: GraphData, *, max_labels: int = 12, max_types: int = 8)
         )
     for name, count in list(types.items())[:max_types]:
         parts.append(
-            f'<span class="nv-item"><span class="nv-swatch" style="border-color:{EDGE_COLOR};'
+            f'<span class="nv-item"><span class="nv-swatch" style="border-color:{colors.edge_color};'
             f'display:inline-block;width:1.1rem;border-top:2px solid"></span>'
             f'{escape(name)} <span class="nv-count">{count}</span></span>'
         )
@@ -508,6 +542,7 @@ def build_canvas(
     node_cap: int | None = DEFAULT_CANVAS_NODE_CAP,
     height: int = _CANVAS_HEIGHT,
     extra_notes: Sequence[str] = (),
+    theme: theme_lib.Theme | None = None,
 ) -> CanvasSpec:
     """Turn a :class:`GraphData` into an iframe-ready page plus its caption.
 
@@ -535,7 +570,8 @@ def build_canvas(
 
     nodes = shown.to_nodes_json()
     edges = shown.to_edges_json()
-    legend = render_legend(shown)
+    colors = _theme(theme)
+    legend = render_legend(shown, theme=colors)
     stats = _stats_html(shown, source, notes)
     html = render_graph_html(
         nodes,
@@ -547,6 +583,7 @@ def build_canvas(
         stats=stats,
         notes=notes,
         graph=shown,
+        theme=colors,
     )
     truncated = bool(shown.truncated) or bool(notes)
     caption_bits = [

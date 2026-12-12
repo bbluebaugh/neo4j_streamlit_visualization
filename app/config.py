@@ -21,6 +21,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 __all__ = [
@@ -75,6 +76,7 @@ ENV_KEYS: tuple[str, ...] = (
     "NEO4J_CA_CERT_FILE",
     "NEO4J_IMPERSONATED_USER",
     "NEO4J_READONLY",
+    "NEO4J_ALLOW_DASHBOARD_WRITES",
     "NEO4J_ALLOW_BROWSER_CONFIG",
     "NEO4J_MAX_GRAPH_NODES",
     "NEO4J_MAX_GRAPH_EDGES",
@@ -92,6 +94,8 @@ ENV_KEYS: tuple[str, ...] = (
     "NEO4J_LOG_LEVEL",
     "NEO4J_VIS_JS_PATH",
     "NEO4J_VIS_JS_URL",
+    "NEO4J_THEME_PATH",
+    "NEO4J_THEME",
     "NEO4J_DISABLE_DOTENV",
 )
 
@@ -204,6 +208,8 @@ class Settings:
     # safety ------------------------------------------------------------------
     readonly: bool = True
     allow_browser_config: bool = True
+    #: Storing dashboards writes ``:Dashboard`` nodes, so it is off until asked for.
+    allow_dashboard_writes: bool = False
     # caps (they become LIMIT clauses and node budgets) -----------------------
     max_graph_nodes: int = 300
     max_graph_edges: int = 800
@@ -216,6 +222,9 @@ class Settings:
     log_level: str = "INFO"
     vis_js_path: str = ""
     vis_js_url: str = DEFAULT_VIS_JS_URL
+    # appearance (the one thing the app remembers between runs) ---------------
+    theme_path: str = ""
+    theme_name: str = ""
 
     def __post_init__(self) -> None:
         # Frozen dataclass: normalise through object.__setattr__, then validate.
@@ -227,6 +236,8 @@ class Settings:
         object.__setattr__(self, "ca_cert_file", (self.ca_cert_file or "").strip())
         object.__setattr__(self, "impersonated_user", (self.impersonated_user or "").strip())
         object.__setattr__(self, "app_title", (self.app_title or DEFAULT_APP_TITLE).strip())
+        object.__setattr__(self, "theme_path", (self.theme_path or "").strip())
+        object.__setattr__(self, "theme_name", (self.theme_name or "").strip())
         self.validate()
 
     # -- validation ----------------------------------------------------------
@@ -257,6 +268,13 @@ class Settings:
             raise SettingsError(
                 f"NEO4J_LOG_LEVEL must be one of {list(LOG_LEVELS)}, got {self.log_level!r}"
             )
+        if self.theme_path:
+            target = Path(self.theme_path).expanduser()
+            if target.is_dir():
+                raise SettingsError(
+                    f"NEO4J_THEME_PATH is a directory ({self.theme_path!r}); give a file path "
+                    "such as /data/theme.json"
+                )
         if self.default_depth > self.max_depth:
             raise SettingsError(
                 f"NEO4J_DEFAULT_DEPTH ({self.default_depth}) cannot exceed "
@@ -389,6 +407,7 @@ class Settings:
             "Impersonated user": self.impersonated_user or "-",
             "Read-only": "on" if self.readonly else "OFF",
             "Browser config": "allowed" if self.allow_browser_config else "env/secrets only",
+            "Dashboard writes": "allowed" if self.allow_dashboard_writes else "off",
             "Query timeout": f"{self.query_timeout_secs:g}s",
             "Node cap": str(self.max_graph_nodes),
             "Edge cap": str(self.max_graph_edges),
@@ -396,8 +415,22 @@ class Settings:
             "Row cap": str(self.max_query_rows),
             "Canvas cap": str(self.canvas_node_cap),
             "Vis asset": self.vis_asset_label,
+            "Theme": self.theme_label,
+            "Theme file": str(self.theme_file),
         }
         return summary
+
+    @property
+    def theme_file(self) -> Path:
+        """Absolute path of the colour theme file (``NEO4J_THEME_PATH``, default ``theme.json``)."""
+        from app.core.prefs import resolve_theme_path
+
+        return resolve_theme_path(self.theme_path)
+
+    @property
+    def theme_label(self) -> str:
+        """The preset the saved colours start from (``NEO4J_THEME``)."""
+        return self.theme_name or "default"
 
     @property
     def vis_asset_label(self) -> str:
@@ -560,6 +593,7 @@ def _fields_from(
         "query_timeout_secs": number("QUERY_TIMEOUT_SECS", 30.0),
         "readonly": flag("READONLY", True),
         "allow_browser_config": flag("ALLOW_BROWSER_CONFIG", True),
+        "allow_dashboard_writes": flag("ALLOW_DASHBOARD_WRITES", False),
         "max_graph_nodes": whole("MAX_GRAPH_NODES", 300),
         "max_graph_edges": whole("MAX_GRAPH_EDGES", 800),
         "default_depth": whole("DEFAULT_DEPTH", 1),
@@ -570,5 +604,7 @@ def _fields_from(
         "log_level": text("LOG_LEVEL", "INFO") or "INFO",
         "vis_js_path": text("VIS_JS_PATH", ""),
         "vis_js_url": text("VIS_JS_URL", DEFAULT_VIS_JS_URL) or DEFAULT_VIS_JS_URL,
+        "theme_path": text("THEME_PATH", ""),
+        "theme_name": text("THEME", ""),
     }
     return fields

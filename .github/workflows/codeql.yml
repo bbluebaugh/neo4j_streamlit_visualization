@@ -1,0 +1,46 @@
+name: CodeQL
+
+# This file replaces the GitHub "default setup" for code scanning, which runs the
+# codeql-action v3 bundle that GitHub deprecates in December 2026.  After merging,
+# switch the repository over: Settings -> Code security and analysis -> Code scanning
+# -> CodeQL with custom configuration, so only this workflow raises alerts.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # Monday 05:24 UTC, offset from the Trivy scan so the two runs do not overlap.
+    - cron: '24 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ python ]
+    steps:
+      # v5: v4 runs on Node.js 20, which GitHub deprecated and now forces onto Node.js 24.
+      - name: Checkout repository code
+        uses: actions/checkout@v5
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"

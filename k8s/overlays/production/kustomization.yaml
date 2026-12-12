@@ -18,6 +18,7 @@ resources:
   - ../../base
   - ingress.yaml
   - networkpolicy.yaml
+  - pvc.yaml
 
 configMapGenerator:
   # `replace` discards the base file wholesale, so this overlay's config.env is complete.

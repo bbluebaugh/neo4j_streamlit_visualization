@@ -1,0 +1,24 @@
+# Durable home for the saved colours. The app writes NEO4J_THEME_PATH=/data/theme.json,
+# which is a few kilobytes of hex values and nothing else - never a credential - so a
+# small claim is all the palette needs to survive pod restarts and redeploys.
+#
+# The base Deployment uses an emptyDir at /data; this overlay replaces that volume with
+# this claim (see patch-deployment.yaml).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: neo4j-visualizer-theme
+  labels:
+    app.kubernetes.io/name: neo4j-visualizer
+spec:
+  accessModes:
+    # ReadWriteMany lets both replicas share one palette. On a cluster whose storage
+    # class only offers ReadWriteOnce, change the mode here and set `replicas: 1` in
+    # patch-deployment.yaml - a single pod is all a visualiser needs anyway.
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 10Mi
+  # Name a class your cluster offers (NFS, CephFS, GCP Filestore, ...) when the default
+  # storage class cannot do ReadWriteMany, and drop the mode to ReadWriteOnce if it must.
+  # storageClassName: nfs-client

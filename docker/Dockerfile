@@ -26,7 +26,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     STREAMLIT_SERVER_PORT=8501 \
     STREAMLIT_SERVER_HEADLESS=true \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false \
-    NEO4J_VIS_JS_PATH=/app/assets/vis-network/vis-network.min.js
+    NEO4J_VIS_JS_PATH=/app/assets/vis-network/vis-network.min.js \
+    NEO4J_THEME_PATH=/data/theme.json
 
 # uid/gid 10001 is pinned so Kubernetes `runAsUser`/`runAsGroup` match the image exactly.
 RUN groupadd --gid 10001 appuser \
@@ -44,11 +45,14 @@ COPY docker/entrypoint.sh ./docker/entrypoint.sh
 # assets/ always exists (its README.md is docker-ignored); the .js arrives with the vendor step.
 COPY assets/ ./assets/
 
-# Writable paths are deliberately tiny: /tmp for Streamlit's temp files and
-# ~/.streamlit for the runtime config the server writes on first start.
+# Writable paths are deliberately tiny: /tmp for Streamlit's temp files,
+# ~/.streamlit for the runtime config the server writes on first start, and /data for
+# the saved colour theme (NEO4J_THEME_PATH). /data is a mount point: compose mounts a
+# named volume there and Kubernetes mounts an emptyDir or a claim, which inherit the
+# 10001:10001 ownership the image sets on the directory.
 RUN chmod 0755 ./docker/entrypoint.sh \
-    && mkdir -p /tmp/nv-cache /home/appuser/.streamlit \
-    && chown -R 10001:10001 /app /home/appuser \
+    && mkdir -p /tmp/nv-cache /home/appuser/.streamlit /data \
+    && chown -R 10001:10001 /app /home/appuser /data \
     && chown 10001:10001 /tmp
 
 USER 10001:10001
