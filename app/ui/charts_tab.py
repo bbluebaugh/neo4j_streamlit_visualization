@@ -216,18 +216,36 @@ def _controls(st: Any, store: Any, fields: list[Any], kind: str) -> dict[str, An
         elif kind == "hist":
             pass  # a distribution has no aggregate: it counts every band
         else:
+            # a measure has to measure numbers: with no numeric column, counting is the
+            # only thing this result supports, so the picker offers only that.
+            choices = tuple(charts.AGGREGATES) if numbers else ("count",)
             aggregate = _pick(
                 st,
                 store,
                 "Aggregate",
-                tuple(charts.AGGREGATES),
+                choices,
                 "aggregate",
                 fmt=lambda name: _AGGREGATE_LABELS.get(name, name),
             )
             controls["aggregate"] = aggregate
             if aggregate != "count":
                 controls["value_field"] = _pick(
-                    st, store, "Measure", numbers or named, "value_field", fmt=show
+                    st,
+                    store,
+                    "Measure",
+                    numbers,
+                    "value_field",
+                    fmt=show,
+                    help_text=(
+                        'Numbers, numbers written as text (``"1990"``), and dates '
+                        "(measured by year)."
+                    ),
+                )
+            elif not numbers:
+                st.caption(
+                    "This result has no column that measures numbers, so the bar counts rows. "
+                    'Numbers written as text (``"1990"``) and ISO dates are charted too; '
+                    "return one - ``RETURN m.genre AS genre, m.year AS year``."
                 )
 
     with columns[2]:

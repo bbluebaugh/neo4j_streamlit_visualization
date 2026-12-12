@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from app.core import theme
@@ -85,17 +88,78 @@ def kind_label(kind: str) -> str:
 # ---------------------------------------------------------------------------------------
 
 
-def _is_number(value: Any) -> bool:
-    """True for a real number: ``bool`` is an ``int`` in Python and is not a measurement."""
+#: ``"42"``, ``"-3.5"``, ``"1.9e3"``: a number written as text, which is how a CSV import
+#: lands in Neo4j and how the driver spells a ``Decimal``.
+_NUMBER_RE = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
+
+#: ``"1970-01-01"`` plus the ISO spellings the driver returns for ``Date``/``DateTime``.
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def _is_real(value: Any) -> bool:
+    """True for a Python number: ``bool`` is an ``int`` in Python and is not a measurement."""
     return (
-        isinstance(value, (int, float))
+        isinstance(value, (int, float, Decimal))
         and not isinstance(value, bool)
         and math.isfinite(float(value))
     )
 
 
+def _as_number(value: Any) -> float | None:
+    """The number a value measures, or ``None`` when it measures none.
+
+    Cypher returns ``int``/``float``, but a CSV import writes numbers as **strings**, some
+    aggregations come back as ``Decimal``, and a ``Date``/``DateTime`` property arrives as a
+    driver object (an ISO string once it has passed through :func:`_scalar`).  All of these
+    measure things: a bar of ``sum(m.year)`` over ``"1990"`` is a real chart, and a date is
+    measured by its year.  Reading a value as a number never rewrites it - grouping, axis
+    labels and tooltips keep the original text.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if _is_real(value):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if _NUMBER_RE.match(text):
+            try:
+                number = float(text)
+            except (OverflowError, ValueError):
+                return None
+            return number if math.isfinite(number) else None
+        if _DATE_RE.match(text):
+            try:
+                return float(date.fromisoformat(text[:10]).year)
+            except ValueError:
+                return None
+        return None
+    return _date_year(value)
+
+
+def _date_year(value: Any) -> float | None:
+    """The year a date object measures (a driver ``Date``/``DateTime`` carries ``.year``)."""
+    year = getattr(value, "year", None)
+    if isinstance(year, int) and not isinstance(year, bool):
+        return float(year)
+    return None
+
+
+def _is_number(value: Any) -> bool:
+    """True for anything that measures a number - see :func:`_as_number`."""
+    return _as_number(value) is not None
+
+
+def _is_date_value(value: Any) -> bool:
+    """True for a date/datetime - an ISO string, a Python date, or a driver ``Date``."""
+    if isinstance(value, str):
+        return bool(_DATE_RE.match(value.strip()))
+    return _date_year(value) is not None
+
+
 def _number(value: Any) -> float:
-    number = float(value)
+    number = _as_number(value)
+    if number is None:
+        return 0.0
     if number == int(number) and abs(number) < 1e15:
         return int(number)
     return round(number, 6)
@@ -109,7 +173,7 @@ def _scalar(value: Any) -> Any:
     """A JSON-safe scalar for a chart cell, or ``None`` when the value is not plottable."""
     if value is None or isinstance(value, bool):
         return value
-    if _is_number(value):
+    if _is_real(value):
         return _number(value)
     if isinstance(value, str):
         return _text(value)
@@ -490,7 +554,7 @@ def _field_name(fields: Iterable[Field], wanted: str) -> str:
 
 
 def _aggregate(values: Sequence[Any], how: str) -> float | None:
-    numbers = [float(value) for value in values if _is_number(value)]
+    numbers = [number for number in (_as_number(value) for value in values) if number is not None]
     if how == "count":
         return float(len(values))
     if not numbers:
@@ -558,6 +622,12 @@ def bar_chart(
         notes.append(
             f"{missing} group(s) had no numbers for {value_field or field} and are not shown."
         )
+    if not pairs:
+        notes.insert(0, _measure_note(rows, value_field or field))
+    if how != "count":
+        unit = _unit_note(rows, value_field)
+        if unit:
+            notes.insert(0, unit)
     pairs.sort(key=lambda item: (-item[1], str(item[0])))
     cap = max(1, min(int(limit), MAX_GROUPS))
     if len(pairs) > cap:
@@ -583,10 +653,12 @@ def histogram(
     title: str = "",
 ) -> ChartSpec:
     """Counts of a numeric field in equal-width bins."""
-    numbers = [float(value) for value in (row.get(field) for row in rows) if _is_number(value)]
+    numbers = [
+        number for number in (_as_number(row.get(field)) for row in rows) if number is not None
+    ]
     if not numbers:
         return _spec(
-            "hist", title or f"{field} · distribution", [], notes=[f"{field} has no numbers."]
+            "hist", title or f"{field} · distribution", [], notes=[_measure_note(rows, field)]
         )
     count = max(1, min(int(bins), MAX_GROUPS))
     low, high = min(numbers), max(numbers)
@@ -600,6 +672,9 @@ def histogram(
         for label, count in zip(labels, counts, strict=True)
     ]
     notes = [f"{len(numbers)} values from {_fmt(low)} to {_fmt(high)}, {len(labels)} bins."]
+    unit = _unit_note(rows, field)
+    if unit:
+        notes.insert(0, unit)
     if len(numbers) < len(rows):
         notes.append(f"{len(rows) - len(numbers)} row(s) had no number in {field}.")
     return _spec(
@@ -678,6 +753,10 @@ def scatter_chart(
         notes.append(
             f"{skipped} row(s) missing a number in {x_field} or {y_field} are not plotted."
         )
+    if not out and rows:
+        for axis in (x_field, y_field):
+            if not any(_is_number(row.get(axis)) for row in rows):
+                notes.insert(0, _measure_note(rows, axis))
     if len(rows) > len(out) + skipped:
         notes.append(f"Point cap {cap}: showing {len(out)} of {len(rows)} rows.")
     series: tuple[str, ...] = ()
@@ -714,7 +793,9 @@ def trend_chart(
     how = str(aggregate or "count").lower()
     if how not in AGGREGATES:
         how = "count"
-    numbers = [float(row.get(x_field)) for row in rows if _is_number(row.get(x_field))]
+    numbers = [
+        number for number in (_as_number(row.get(x_field)) for row in rows) if number is not None
+    ]
     numeric_x = len(numbers) >= max(1, int(len(rows) * 0.6))
     groups: dict[tuple[str, str], list[Any]] = {}
     if numeric_x:
@@ -722,10 +803,10 @@ def trend_chart(
         count = max(1, min(int(bins), MAX_GROUPS))
         edges, labels = _bin_edges(low, high, count)
         for row in rows:
-            value = row.get(x_field)
-            if not _is_number(value):
+            number = _as_number(row.get(x_field))
+            if number is None:
                 continue
-            bucket = labels[_bin_index(float(value), edges)]
+            bucket = labels[_bin_index(number, edges)]
             series = str(row.get(series_field)) if series_field else x_field
             groups.setdefault((series, bucket), []).append(
                 row.get(value_field) if value_field else 1
@@ -746,6 +827,8 @@ def trend_chart(
         if result is None:
             continue
         out.append({X_KEY: bucket, Y_KEY: float(result), SERIES_KEY: series})
+    if not out and groups and how != "count":
+        notes.insert(0, _measure_note(rows, value_field or x_field))
     out.sort(key=lambda row: (ordered_buckets.index(row[X_KEY]), row[SERIES_KEY]))
     cap = max(1, min(int(limit), MAX_GROUPS))
     if len(ordered_buckets) > cap:
@@ -790,7 +873,9 @@ def heat_matrix(
     row_labels = [value for value, _count in row_rank]
     row_total = len(top_categories(rows, row_field, MAX_GROUPS))
 
-    numeric_axis = [float(row.get(col_field)) for row in rows if _is_number(row.get(col_field))]
+    numeric_axis = [
+        number for number in (_as_number(row.get(col_field)) for row in rows) if number is not None
+    ]
     if len(numeric_axis) >= max(1, int(len(rows) * 0.6)):
         count = max(2, min(int(bins or 10), MAX_GROUPS))
         low, high = min(numeric_axis), max(numeric_axis)
@@ -798,11 +883,14 @@ def heat_matrix(
         col_labels = labels
 
         def column_of(row: Mapping[str, Any]) -> str | None:
-            value = row.get(col_field)
-            if not _is_number(value):
+            number = _as_number(row.get(col_field))
+            if number is None:
                 return None
-            return labels[_bin_index(float(value), edges)]
+            return labels[_bin_index(number, edges)]
 
+        unit = _unit_note(rows, col_field)
+        if unit:
+            notes.append(unit)
         notes.append(f"{col_field} bucketed into {len(labels)} bands from {low:g} to {high:g}.")
     else:
         col_rank = top_categories(rows, col_field, top_cols)
@@ -854,7 +942,9 @@ def heat_matrix(
 
 def numeric_summary(rows: Sequence[Mapping[str, Any]], field: str) -> dict[str, Any]:
     """count / min / max / mean for one field (the caption under a picker)."""
-    numbers = [float(row.get(field)) for row in rows if _is_number(row.get(field))]
+    numbers = [
+        number for number in (_as_number(row.get(field)) for row in rows) if number is not None
+    ]
     if not numbers:
         return {"field": field, "count": 0, "min": None, "max": None, "mean": None}
     return {
@@ -868,3 +958,30 @@ def numeric_summary(rows: Sequence[Mapping[str, Any]], field: str) -> dict[str, 
 
 def _no_data(field: str) -> str:
     return f"No rows to chart for {field!r} - run a query or load a graph first."
+
+
+def _unit_note(rows: Sequence[Mapping[str, Any]], field: str) -> str:
+    """Say when a column is measured as something other than its own text (dates → years)."""
+    if not field:
+        return ""
+    for row in rows:
+        value = row.get(field)
+        if value is not None:
+            if _is_date_value(value):
+                return f"{field} holds dates; they are measured by year."
+            return ""
+    return ""
+
+
+def _measure_note(rows: Sequence[Mapping[str, Any]], field: str) -> str:
+    """Why a measure measured nothing, in terms of what that column actually holds."""
+    samples = [row.get(field) for row in rows if row.get(field) is not None]
+    if not samples:
+        return f"{field} has no numbers: it is blank in every row."
+    chartable = [entry.name for entry in fields_of(rows) if entry.kind == "number"]
+    listed = ", ".join(chartable[:8]) if chartable else "none in this result"
+    return (
+        f"{field} has no numbers: it holds text (e.g. {_text(samples[0], 24)!r}). "
+        "Aggregate 'count of rows' needs no measure; a measure has to measure numbers, "
+        f"and the fields that do here are: {listed}."
+    )

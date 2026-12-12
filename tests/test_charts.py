@@ -10,6 +10,8 @@ The rows are always long-form: ``{"category": ..., "value": ..., "series": ...}`
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -314,6 +316,94 @@ def test_bar_on_nothing_to_chart_says_so() -> None:
 
 
 # ---------------------------------------------------------------------------------------
+# measures that arrive as text, decimals and dates
+# ---------------------------------------------------------------------------------------
+
+
+def test_a_bar_can_sum_numbers_written_as_text() -> None:
+    """A CSV import writes ``"1990"``; a bar over it is a chart, not an empty panel."""
+    rows = [
+        {"genre": "Drama", "year": "1990"},
+        {"genre": "Drama", "year": "1992"},
+        {"genre": "Comedy", "year": "2001"},
+    ]
+    spec = charts.bar_chart(rows, "genre", aggregate="sum", value_field="year")
+    assert spec.is_empty is False
+    assert {row[charts.X_KEY]: row[charts.Y_KEY] for row in spec.rows} == {
+        "Drama": 3982,
+        "Comedy": 2001,
+    }
+
+
+def test_a_bar_can_average_a_decimal() -> None:
+    rows = [{"g": "A", "v": Decimal("3.5")}, {"g": "A", "v": Decimal("4.5")}]
+    spec = charts.bar_chart(rows, "g", aggregate="avg", value_field="v")
+    assert spec.rows[0][charts.Y_KEY] == 4.0
+
+
+def test_a_bar_measures_dates_by_year() -> None:
+    rows = [{"g": "A", "born": "1970-01-01"}, {"g": "A", "born": "1971-12-31"}]
+    spec = charts.bar_chart(rows, "g", aggregate="avg", value_field="born")
+    assert spec.rows[0][charts.Y_KEY] == 1970.5
+    assert "born holds dates; they are measured by year." in spec.notes
+
+
+def test_a_bar_reads_a_date_object_as_its_year() -> None:
+    rows = [{"g": "A", "born": date(1972, 6, 1)}, {"g": "B", "born": date(1980, 1, 1)}]
+    spec = charts.bar_chart(rows, "g", aggregate="min", value_field="born")
+    assert {row[charts.X_KEY]: row[charts.Y_KEY] for row in spec.rows} == {"A": 1972, "B": 1980}
+
+
+def test_a_bar_that_measures_nothing_says_which_field_does() -> None:
+    rows = [{"g": "A", "note": "abc", "year": 1990}, {"g": "B", "note": "def", "year": 1991}]
+    spec = charts.bar_chart(rows, "g", aggregate="sum", value_field="note")
+    assert spec.is_empty is True
+    note = spec.notes[0]
+    assert note.startswith("note has no numbers")
+    assert "'abc'" in note
+    assert "year" in note
+
+
+def test_reading_a_number_never_rewrites_a_label() -> None:
+    """Coercion measures a value; the axis keeps the text the database sent."""
+    rows = [{"code": "007"}, {"code": "007"}, {"code": "008"}]
+    assert [row[charts.X_KEY] for row in charts.bar_chart(rows, "code").rows] == ["007", "008"]
+
+
+def test_booleans_are_still_not_measurements() -> None:
+    rows = [{"g": "A", "flag": True}, {"g": "A", "flag": False}]
+    assert charts.bar_chart(rows, "g", aggregate="sum", value_field="flag").is_empty is True
+
+
+def test_fields_of_calls_text_numbers_and_dates_number_columns() -> None:
+    rows = [
+        {"text": "1990", "when": "1970-01-01", "word": "abc", "flag": True, "blank": None},
+        {"text": "1991", "when": "1971-01-01", "word": "def", "flag": False, "blank": None},
+    ]
+    kinds = {field.name: field.kind for field in charts.fields_of(rows)}
+    assert kinds == {
+        "text": "number",
+        "when": "number",
+        "word": "text",
+        "flag": "boolean",
+        "blank": "text",
+    }
+    assert [field.name for field in charts.numeric_fields(rows)] == ["text", "when"]
+
+
+def test_a_histogram_bins_numbers_written_as_text() -> None:
+    spec = charts.histogram([{"year": "1970"}, {"year": "1980"}, {"year": "1990"}], "year", bins=2)
+    assert len(spec.rows) == 2
+    assert sum(row[charts.Y_KEY] for row in spec.rows) == 3
+
+
+def test_a_scatter_plots_numbers_written_as_text() -> None:
+    spec = charts.scatter_chart([{"x": "1", "y": "2.5"}, {"x": "2", "y": "3.5"}], "x", "y")
+    assert len(spec.rows) == 2
+    assert (spec.rows[0]["x"], spec.rows[0]["y"]) == (1, 2.5)
+
+
+# ---------------------------------------------------------------------------------------
 # distribution
 # ---------------------------------------------------------------------------------------
 
@@ -344,7 +434,11 @@ def test_a_histogram_counts_rows_it_cannot_plot() -> None:
 def test_a_field_without_numbers_is_reported_not_plotted() -> None:
     spec = charts.histogram([{"t": "abc"}, {"t": "def"}], "t")
     assert spec.is_empty is True
-    assert spec.notes == ("t has no numbers.",)
+    assert len(spec.notes) == 1
+    note = spec.notes[0]
+    assert note.startswith("t has no numbers")
+    assert "'abc'" in note
+    assert "none in this result" in note
 
 
 def test_a_single_value_field_becomes_one_bin() -> None:
