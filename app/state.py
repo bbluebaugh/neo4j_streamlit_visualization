@@ -30,6 +30,11 @@ __all__ = [
     "CREDENTIAL_KEYS",
     "KEY_CHART_PREFS",
     "KEY_CONNECTION",
+    "KEY_DASHBOARDS",
+    "KEY_DASHBOARD_NAME",
+    "KEY_DASHBOARD_NOTES",
+    "KEY_DASHBOARD_PICK",
+    "KEY_DASHBOARD_STATUS",
     "KEY_DATABASE",
     "KEY_DEPTH",
     "KEY_ERRORS",
@@ -94,6 +99,13 @@ KEY_THEME_DIRTY = "theme_dirty"
 KEY_THEME_STATUS = "theme_status"
 #: Last chart configuration, so the Charts tab remembers what you were looking at.
 KEY_CHART_PREFS = "chart_prefs"
+#: Saved dashboards.  The documents live in Neo4j (``app.db.dashboards``); the session
+#: only caches the list, the name in the field, the picked row, and a one-shot message.
+KEY_DASHBOARDS = "dashboards"
+KEY_DASHBOARD_NAME = "dashboard_name"
+KEY_DASHBOARD_PICK = "dashboard_pick"
+KEY_DASHBOARD_NOTES = "dashboard_notes"
+KEY_DASHBOARD_STATUS = "dashboard_status"
 
 #: Credential fields the sidebar may override at runtime (mirrors
 #: :meth:`app.config.Settings.replace_credentials`, plus the ``readonly`` switch).
@@ -111,7 +123,7 @@ CREDENTIAL_KEYS = (
 #: Most recent queries kept in the picker, newest first.
 MAX_HISTORY = 25
 
-TABS = ("Graph", "Table", "Charts", "Cypher", "Schema", "Insights")
+TABS = ("Graph", "Table", "Charts", "Cypher", "Schema", "Insights", "Dashboards")
 
 DEFAULT_QUERY = "MATCH (n)\nRETURN n\nLIMIT $limit"
 DEFAULT_PARAMETERS = '{\n  "limit": 25\n}'
@@ -140,6 +152,12 @@ DEFAULTS: dict[str, Any] = {
     KEY_THEME_DIRTY: False,
     KEY_THEME_STATUS: None,
     KEY_CHART_PREFS: {},
+    #: ``None`` means "not read from the database yet" - the Dashboards tab fetches once.
+    KEY_DASHBOARDS: None,
+    KEY_DASHBOARD_NAME: "",
+    KEY_DASHBOARD_PICK: "",
+    KEY_DASHBOARD_NOTES: "",
+    KEY_DASHBOARD_STATUS: None,
 }
 
 #: Cached facts about the server behind the active connection.
@@ -153,6 +171,7 @@ DATA_KEYS = (
     KEY_TYPES,
     KEY_DATABASE,
     KEY_ERRORS,
+    KEY_DASHBOARDS,
 )
 
 
@@ -550,6 +569,52 @@ class Store:
         prefs.update({name: value for name, value in changes.items() if value is not None})
         set_value(KEY_CHART_PREFS, prefs)
         return prefs
+
+    # -- dashboards --------------------------------------------------------------
+
+    @property
+    def dashboards(self) -> list[dict[str, Any]] | None:
+        """The saved dashboards read from the database, or ``None`` before the first read."""
+        rows = get(KEY_DASHBOARDS)
+        return list(rows) if isinstance(rows, (list, tuple)) else None
+
+    def set_dashboards(self, rows: Any) -> None:
+        """Cache the list; ``None`` asks the next render to read it from the database again."""
+        set_value(KEY_DASHBOARDS, list(rows) if isinstance(rows, (list, tuple)) else None)
+
+    @property
+    def dashboard_name(self) -> str:
+        """The name in the field: the last one saved or loaded in this session."""
+        return str(get(KEY_DASHBOARD_NAME, "") or "")
+
+    def set_dashboard_name(self, name: Any) -> None:
+        set_value(KEY_DASHBOARD_NAME, str(name or ""))
+
+    @property
+    def dashboard_pick(self) -> str:
+        """Which stored dashboard is selected in the list."""
+        return str(get(KEY_DASHBOARD_PICK, "") or "")
+
+    def set_dashboard_pick(self, name: Any) -> None:
+        set_value(KEY_DASHBOARD_PICK, str(name or ""))
+
+    @property
+    def dashboard_notes(self) -> str:
+        """The note line that goes with the next save."""
+        return str(get(KEY_DASHBOARD_NOTES, "") or "")
+
+    def set_dashboard_notes(self, notes: Any) -> None:
+        set_value(KEY_DASHBOARD_NOTES, str(notes or ""))
+
+    def set_dashboard_status(self, text: str, kind: str = "ok") -> None:
+        """A one-shot line after a save/delete ("Saved 'Ratings' to neo4j")."""
+        set_value(KEY_DASHBOARD_STATUS, {"text": str(text), "kind": str(kind)})
+
+    def pop_dashboard_status(self) -> dict[str, Any] | None:
+        """Read and clear the one-shot status (so it shows once, after the action)."""
+        status = get(KEY_DASHBOARD_STATUS)
+        set_value(KEY_DASHBOARD_STATUS, None)
+        return status if isinstance(status, Mapping) else None
 
     @property
     def seeded(self) -> bool:

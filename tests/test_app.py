@@ -21,10 +21,11 @@ import pytest
 from streamlit.proto.TextInput_pb2 import TextInput as TextInputProto
 from streamlit.testing.v1 import AppTest
 
-from app.core import charts, theme
+from app.core import charts, dashboards, theme
+from app.db import dashboards as dashboards_db
 from app.db import driver as driver_module
 from app.db.results import QueryResult
-from app.state import DEFAULT_PARAMETERS, DEFAULT_QUERY, TABS
+from app.state import DEFAULT_PARAMETERS, DEFAULT_QUERY, KEY_CHART_PREFS, TABS
 from app.ui import charts_tab, explorer
 
 ENTRY = str(Path(__file__).resolve().parent.parent / "app" / "main.py")
@@ -75,7 +76,7 @@ def test_the_app_boots_without_a_database(offline: None) -> None:
     assert app.exception == []
 
 
-def test_the_six_tabs_render_in_the_documented_order(offline: None) -> None:
+def test_the_seven_tabs_render_in_the_documented_order(offline: None) -> None:
     app = boot()
     assert [tab.label for tab in app.tabs] == [
         "Graph",
@@ -84,6 +85,7 @@ def test_the_six_tabs_render_in_the_documented_order(offline: None) -> None:
         "Cypher",
         "Schema",
         "Insights",
+        "Dashboards",
     ]
     assert list(TABS) == [tab.label for tab in app.tabs]
 
@@ -231,7 +233,8 @@ def test_a_query_that_runs_is_recorded_in_history(offline: None, monkeypatch) ->
     monkeypatch.setattr(
         driver_module,
         "open_driver",
-        lambda settings: fakes.FakeDriver([fakes.FakeSession(table)]),
+        # Every tab that reads takes a session, so hand out more than one.
+        lambda settings: fakes.FakeDriver([fakes.FakeSession(table) for _ in range(4)]),
     )
     app = boot()
     assert list(app.session_state["nv_history"]) == []
@@ -325,6 +328,58 @@ def test_every_chart_kind_draws_without_an_exception(offline: None, kind_label: 
     app.run()
     assert app.exception == []
     assert len(app.get("arrow_vega_lite_chart")) == 1
+
+
+def text_number_result(rows: int = 30) -> QueryResult:
+    """A finished query whose numbers arrived as text - what a CSV import leaves behind."""
+    return QueryResult(
+        columns=["genre", "year", "rating"],
+        rows=[
+            [f"Genre {index % 4}", str(1970 + (index % 25)), f"{((index * 7) % 50) / 10.0:.1f}"]
+            for index in range(rows)
+        ],
+        elapsed_ms=9.0,
+        record_count=rows,
+    )
+
+
+def test_a_bar_over_numbers_written_as_text_draws(offline: None) -> None:
+    """Issue #3: the bar chart came up empty over a column of ``"1990"``-style values."""
+    app = boot()
+    app.session_state["nv_result"] = text_number_result()
+    app.run()
+    app.selectbox(key="nv_chart_kind").set_value("Bar")
+    app.run()
+    app.selectbox(key="nv_chart_aggregate").set_value("sum")
+    app.run()
+    assert "year" in list(app.selectbox(key="nv_chart_value_field").options)
+    app.selectbox(key="nv_chart_value_field").set_value("year")
+    app.run()
+    assert app.exception == []
+    assert len(app.get("arrow_vega_lite_chart")) == 1
+    captions = " ".join(caption.value for caption in app.caption)
+    assert "row(s) charted" in captions
+    text = " ".join(mark.value for mark in tab_of(app, "Charts").markdown)
+    assert "Nothing to plot" not in text
+
+
+def test_a_bar_offers_count_when_a_result_has_no_numbers(offline: None) -> None:
+    """A text-only result cannot be summed, so the picker says so instead of drawing air."""
+    app = boot()
+    app.session_state["nv_result"] = QueryResult(
+        columns=["genre", "note"],
+        rows=[[f"Genre {index % 4}", "free text"] for index in range(12)],
+        elapsed_ms=9.0,
+        record_count=12,
+    )
+    app.run()
+    app.selectbox(key="nv_chart_kind").set_value("Bar")
+    app.run()
+    assert app.exception == []
+    assert list(app.selectbox(key="nv_chart_aggregate").options) == ["count of rows"]
+    assert len(app.get("arrow_vega_lite_chart")) == 1
+    captions = " ".join(caption.value for caption in app.caption)
+    assert "no column that measures numbers" in captions
 
 
 def test_a_scatter_coloured_by_a_field_draws_its_legend(offline: None) -> None:
@@ -424,3 +479,199 @@ def test_resetting_the_colours_removes_the_theme_file(offline: None, theme_file_
     assert app.exception == []
     assert not theme_file_env.exists()
     assert app.session_state["nv_theme"]["edge_color"] == theme.EDGE_COLOR
+
+
+# ---- the dashboards tab ---------------------------------------------------------------
+
+
+def dashboards_view(app: AppTest) -> AppTest:
+    """Open the Dashboards tab and return the app."""
+    app.session_state["nv_tab"] = "Dashboards"
+    app.run()
+    return app
+
+
+def stored_row(**changes: object) -> dict[str, object]:
+    """A row in the shape Neo4j hands back to :mod:`app.db.dashboards`."""
+    document: dict[str, object] = {
+        dashboards.KEY_VERSION: dashboards.VERSION,
+        dashboards.KEY_NAME: "Sales",
+        dashboards.KEY_QUERY: "MATCH (s:Sale) RETURN s.year AS year, s.amount AS amount",
+        dashboards.KEY_PARAMETERS: {"year": 2024},
+        dashboards.KEY_CHART: {"kind": "bar", "aggregate": "avg", "value_field": "amount"},
+        dashboards.KEY_THEME: {
+            "preset": "warm",
+            "edge_color": "#123456",
+            "node_colors": {"Sale": "#00ff00"},
+            "series_palette": ["#00ff00", "#0000ff"],
+        },
+        dashboards.KEY_NOTES: "quarterly review",
+        dashboards.KEY_TAB: "Charts",
+    }
+    document.update(dict(changes.pop("document", {}) or {}))
+    row: dict[str, object] = {
+        "name": "Sales",
+        "key": "sales",
+        "document": json.dumps(document),
+        "kind": "bar",
+        "tab": "Charts",
+        "query": "MATCH (s:Sale) RETURN s.year AS year, s.amount AS amount",
+        "notes": "quarterly review",
+        "created_at": "2026-01-01T00:00:00.000000Z",
+        "updated_at": "2026-01-02T00:00:00.000000Z",
+    }
+    row.update(changes)
+    return row
+
+
+class _Registry:
+    """Stand-in for the driver registry, so the tab can read and write without a server."""
+
+    def __init__(self, driver: fakes.FakeDriver) -> None:
+        self._driver = driver
+
+    def get(self, settings: object) -> fakes.FakeDriver:
+        return self._driver
+
+
+def listings_return(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, object]]) -> None:
+    """Serve *rows* (and a write) from a fake driver: the real decoding runs in the test."""
+    session = fakes.FakeSession(
+        {
+            dashboards_db.LIST_STATEMENT[:24]: rows,
+            dashboards_db.LOAD_STATEMENT[:24]: rows,
+            dashboards_db.SAVE_STATEMENT[:20]: [],
+        },
+        summary=fakes.FakeSummary({"nodes-created": 1, "properties-set": 8}),
+    )
+    driver = fakes.FakeDriver([session, session, session])
+    monkeypatch.setattr(driver_module, "default_registry", lambda: _Registry(driver))
+
+
+def test_the_dashboards_tab_explains_the_writes_switch(offline: None) -> None:
+    app = dashboards_view(boot())
+    assert app.exception == []
+    assert "nv_input_dash_save" in widget_keys(app.button)
+    assert app.button(key="nv_input_dash_save").disabled is True
+    assert any("NEO4J_ALLOW_DASHBOARD_WRITES" in note.value for note in app.warning)
+    text = " ".join(mark.value for mark in tab_of(app, "Dashboards").markdown)
+    assert "No dashboards stored here yet" in text
+    # The offline list failure is a line in the sidebar, not a crash.
+    notes = " ".join(mark.value for mark in app.markdown)
+    assert "Dashboard list failed" in notes
+
+
+def test_the_stored_list_is_readable_with_writes_off(
+    offline: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listings_return(monkeypatch, [stored_row()])
+    app = dashboards_view(boot())
+    assert app.exception == []
+    assert list(app.radio(key="nv_input_dash_pick").options) == ["Sales"]
+    assert app.checkbox(key="nv_input_dash_colours").value is True
+    assert app.button(key="nv_input_dash_load").disabled is False
+    assert app.button(key="nv_input_dash_delete").disabled is True
+    captions = " ".join(caption.value for caption in app.caption)
+    assert "avg of amount" in captions
+
+
+def test_loading_a_dashboard_fills_the_app_in_without_running_anything(
+    offline: None, monkeypatch: pytest.MonkeyPatch, theme_file_env: Path
+) -> None:
+    listings_return(monkeypatch, [stored_row()])
+    app = click(dashboards_view(boot()), "nv_input_dash_load")
+    assert app.exception == []
+    assert (
+        app.session_state["nv_query_text"]
+        == "MATCH (s:Sale) RETURN s.year AS year, s.amount AS amount"
+    )
+    assert json.loads(app.session_state["nv_parameters"]) == {"year": 2024}
+    assert app.session_state[f"nv_{KEY_CHART_PREFS}"]["value_field"] == "amount"
+    assert app.session_state["nv_tab"] == "Charts"
+    # The whole palette rides along: preset, edge colour, label colours, series ramp.
+    colours = app.session_state["nv_theme"]
+    assert colours["preset"] == "warm"
+    assert colours["edge_color"] == "#123456"
+    assert colours["node_colors"]["Sale"] == "#00ff00"
+    assert colours["series_palette"] == ["#00ff00", "#0000ff"]
+    # Loading never writes: no theme file, and nothing was run.
+    assert not theme_file_env.exists()
+    app = dashboards_view(app)
+    assert any(
+        "Loaded 'Sales'" in note.value and "colours restored" in note.value for note in app.info
+    )
+    app.run()
+    assert not any("Loaded 'Sales'" in note.value for note in app.info)
+
+
+def test_a_dashboard_can_be_loaded_without_its_colours(
+    offline: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listings_return(monkeypatch, [stored_row()])
+    app = dashboards_view(boot())
+    app.checkbox(key="nv_input_dash_colours").set_value(False)
+    app.run()
+    app = click(app, "nv_input_dash_load")
+    assert app.exception == []
+    assert app.session_state["nv_query_text"].startswith("MATCH (s:Sale)")
+    assert app.session_state["nv_theme"]["preset"] != "warm"
+    app = dashboards_view(app)
+    assert any("colours left as they are" in note.value for note in app.info)
+
+
+def test_saving_the_current_view_stores_one_document(
+    offline: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEO4J_ALLOW_DASHBOARD_WRITES", "true")
+    monkeypatch.setenv("NEO4J_READONLY", "false")
+    listings_return(monkeypatch, [])
+    written: list[dict[str, object]] = []
+
+    def fake_save(driver, settings, document):
+        written.append(document)
+        return document
+
+    monkeypatch.setattr(dashboards_db, "save_document", fake_save)
+
+    app = dashboards_view(boot())
+    assert app.exception == []
+    assert app.button(key="nv_input_dash_save").disabled is False
+    app.text_input(key="nv_input_dash_name").set_value("Ratings")
+    app.run()
+    app = click(app, "nv_input_dash_save")
+    assert app.exception == []
+    assert len(written) == 1
+    stored = written[0]
+    assert stored[dashboards.KEY_NAME] == "Ratings"
+    assert stored[dashboards.KEY_QUERY] == DEFAULT_QUERY
+    assert stored[dashboards.KEY_PARAMETERS] == json.loads(DEFAULT_PARAMETERS)
+    assert stored[dashboards.KEY_TAB] == "Dashboards"
+    assert str(stored[dashboards.KEY_THEME]["preset"]) in theme.preset_names()
+    assert "password" not in json.dumps(stored).lower()
+    assert app.session_state["nv_dashboard_name"] == "Ratings"
+    assert app.session_state["nv_dashboards"] is None
+    app.run()
+    assert any("Saved 'Ratings'" in note.value for note in app.info)
+
+
+def test_a_dashboard_without_a_name_is_refused_before_anything_is_written(
+    offline: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEO4J_ALLOW_DASHBOARD_WRITES", "true")
+    monkeypatch.setenv("NEO4J_READONLY", "false")
+    listings_return(monkeypatch, [])
+    written: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        dashboards_db,
+        "save_document",
+        lambda driver, settings, document: written.append(document) or document,
+    )
+
+    app = dashboards_view(boot())
+    app.text_input(key="nv_input_dash_name").set_value("   ")
+    app.run()
+    app = click(app, "nv_input_dash_save")
+    assert app.exception == []
+    assert written == []
+    app.run()
+    assert any("needs a name" in note.value for note in app.warning)

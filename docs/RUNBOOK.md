@@ -56,6 +56,7 @@ identity), so you do not need to restart the app.
 | `SettingsError: NEO4J_ENCRYPT must be one of auto, on, off, ssc` (names the key) | `true`/`false` is not a mode | `NEO4J_ENCRYPT=on`, or drop it for `bolt+s://` / `bolt+ssc://`, which carry TLS in the scheme |
 | A number is rejected | caps are bounded (`NEO4J_MAX_DEPTH` ≤ 5 by the builder, depth default ≤ max) | see the table in README §2; `NEO4J_DEFAULT_DEPTH` must be ≤ `NEO4J_MAX_DEPTH` |
 | Writes are refused and you meant them | `NEO4J_READONLY=true` (default) | `NEO4J_READONLY=false` — the app then warns in the banner. Keep it `true` for a shared/Aura database |
+| Save is greyed out on the Dashboards tab | dashboard writing is opt-in: `NEO4J_ALLOW_DASHBOARD_WRITES` defaults to `false`, and `NEO4J_READONLY=true` blocks it too | set **both** (`NEO4J_ALLOW_DASHBOARD_WRITES=true`, `NEO4J_READONLY=false`) on your own database. The tab names the missing switch, and loading a stored dashboard works with both off |
 
 ---
 

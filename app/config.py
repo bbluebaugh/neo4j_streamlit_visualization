@@ -76,6 +76,7 @@ ENV_KEYS: tuple[str, ...] = (
     "NEO4J_CA_CERT_FILE",
     "NEO4J_IMPERSONATED_USER",
     "NEO4J_READONLY",
+    "NEO4J_ALLOW_DASHBOARD_WRITES",
     "NEO4J_ALLOW_BROWSER_CONFIG",
     "NEO4J_MAX_GRAPH_NODES",
     "NEO4J_MAX_GRAPH_EDGES",
@@ -207,6 +208,8 @@ class Settings:
     # safety ------------------------------------------------------------------
     readonly: bool = True
     allow_browser_config: bool = True
+    #: Storing dashboards writes ``:Dashboard`` nodes, so it is off until asked for.
+    allow_dashboard_writes: bool = False
     # caps (they become LIMIT clauses and node budgets) -----------------------
     max_graph_nodes: int = 300
     max_graph_edges: int = 800
@@ -399,6 +402,7 @@ class Settings:
             "Impersonated user": self.impersonated_user or "-",
             "Read-only": "on" if self.readonly else "OFF",
             "Browser config": "allowed" if self.allow_browser_config else "env/secrets only",
+            "Dashboard writes": "allowed" if self.allow_dashboard_writes else "off",
             "Query timeout": f"{self.query_timeout_secs:g}s",
             "Node cap": str(self.max_graph_nodes),
             "Edge cap": str(self.max_graph_edges),
@@ -584,6 +588,7 @@ def _fields_from(
         "query_timeout_secs": number("QUERY_TIMEOUT_SECS", 30.0),
         "readonly": flag("READONLY", True),
         "allow_browser_config": flag("ALLOW_BROWSER_CONFIG", True),
+        "allow_dashboard_writes": flag("ALLOW_DASHBOARD_WRITES", False),
         "max_graph_nodes": whole("MAX_GRAPH_NODES", 300),
         "max_graph_edges": whole("MAX_GRAPH_EDGES", 800),
         "default_depth": whole("DEFAULT_DEPTH", 1),

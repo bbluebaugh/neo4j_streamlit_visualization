@@ -38,6 +38,12 @@ deployment:
 - **`NEO4J_READONLY=true` is the default** and is enforced twice: keyword screening plus a
   `READ_ACCESS` session. Turning it off is the only way to let writes through, and the app
   prints a warning banner when you do.
+- **Storing a dashboard needs a second, explicit switch.** `NEO4J_ALLOW_DASHBOARD_WRITES`
+  (default `false`) is what lets the Dashboards tab `MERGE` a `:Dashboard` node, and even
+  then only when `NEO4J_READONLY=false` as well. Reads of stored dashboards are unaffected,
+  so a shared deployment can stay `READONLY=true` and still open dashboards a colleague
+  saved. A dashboard document is screened for credentials on the way in: a key named
+  `password`, a `NEO4J_*` setting, or a `scheme://user:pass@host` string is refused.
 - **The saved colour palette needs exactly one writable path.** `NEO4J_THEME_PATH`
   (default: `theme.json` in the working directory) is the only file the app ever writes,
   and it holds hex colours - never a credential. The container image runs with a read-only

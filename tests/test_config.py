@@ -345,6 +345,11 @@ def test_streamlit_secrets_is_a_mapping_without_a_runtime() -> None:
 def test_dotenv_is_skipped_when_asked_and_empty_means_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A developer's own ``.env`` sits in the project root on a real checkout, so point the
+    # loader at a directory in this repo that never holds one: this case tests the loader.
+    quiet_root = os.path.join(config_module._project_root(), "tests")
+    monkeypatch.setattr(config_module, "_project_root", lambda: quiet_root)
+
     monkeypatch.setattr(config_module, "_DOTENV_LOADED", None)
     monkeypatch.setenv("NEO4J_DISABLE_DOTENV", "true")
     assert config_module.load_dotenv_once() is False
@@ -377,7 +382,8 @@ def test_env_keys_are_prefixed_and_unique() -> None:
 def test_the_theme_knobs_are_part_of_the_documented_environment() -> None:
     assert "NEO4J_THEME_PATH" in ENV_KEYS
     assert "NEO4J_THEME" in ENV_KEYS
-    assert len(ENV_KEYS) == 28
+    assert "NEO4J_ALLOW_DASHBOARD_WRITES" in ENV_KEYS
+    assert len(ENV_KEYS) == 29
 
 
 def test_theme_settings_start_blank_and_are_trimmed() -> None:
@@ -426,5 +432,40 @@ def test_safe_summary_reports_the_theme_and_still_hides_the_password() -> None:
     assert summary["Theme file"] == str(Path(HERE) / "theme.json")
     assert summary["Password"] == "<set>"
     assert "hunter2" not in repr(summary)
-    assert len(summary) == 20
+    assert len(summary) == 21
     assert {"Theme", "Theme file", "Vis asset"} <= set(summary)
+
+
+# ---------------------------------------------------------------------------------------
+# the dashboard-writes switch
+# ---------------------------------------------------------------------------------------
+
+
+def test_storing_dashboards_is_off_until_the_environment_asks_for_it() -> None:
+    plain = Settings.from_env({})
+    assert plain.allow_dashboard_writes is False
+    assert plain.safe_summary()["Dashboard writes"] == "off"
+
+    on = Settings.from_env({"NEO4J_ALLOW_DASHBOARD_WRITES": "true", "NEO4J_READONLY": "false"})
+    assert on.allow_dashboard_writes is True
+    assert on.safe_summary()["Dashboard writes"] == "allowed"
+    assert "hunter2" not in repr(on.safe_summary())
+
+
+def test_the_dashboard_switch_reads_the_secrets_tier_and_fails_on_junk() -> None:
+    from_secrets = Settings.from_secrets({"NEO4J_ALLOW_DASHBOARD_WRITES": "yes"})
+    assert from_secrets.allow_dashboard_writes is True
+
+    sectioned = Settings.from_secrets({"neo4j": {"allow_dashboard_writes": "on"}})
+    assert sectioned.allow_dashboard_writes is True
+
+    with pytest.raises(SettingsError, match="must be a boolean"):
+        Settings.from_env({"NEO4J_ALLOW_DASHBOARD_WRITES": "whenever"})
+
+
+def test_the_environment_outvotes_the_secrets_file_for_the_switch() -> None:
+    resolved = Settings.resolve(
+        {"NEO4J_ALLOW_DASHBOARD_WRITES": "false"},
+        {"NEO4J_ALLOW_DASHBOARD_WRITES": "true"},
+    )
+    assert resolved.allow_dashboard_writes is False
