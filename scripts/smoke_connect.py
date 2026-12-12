@@ -110,7 +110,9 @@ def print_schema(snapshot: schema_module.SchemaSnapshot, *, verbose: bool) -> No
     if snapshot.failures:
         print("sections the server did not answer:")
         for name, reason in snapshot.failures.items():
-            print(f"  {name}: {reason}")
+            # The server's own text, redacted and capped: a failed `SHOW` can quote the
+            # connection string, and a wall of detail is not a smoke report.
+            print(f"  {name}: {driver_module.safe_error_text(reason)}")
     if verbose:
         for item in snapshot.properties[:40]:
             types = ", ".join(item.types)
@@ -131,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
 
     probe = driver_module.probe(settings)
     if args.json:
+        # `probe.summary` is Settings.safe_summary() plus timings: its password row is a
+        # literal, so this payload is safe to paste into a ticket or pipe into jq.
         payload: dict[str, object] = {"ok": probe.ok, "summary": probe.summary}
         if probe.ok and args.schema:
             with closing(driver_module.open_driver(settings)) as driver:
@@ -157,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
             with closing(driver_module.open_driver(settings)) as driver:
                 snapshot = schema_module.read_schema(driver, settings)
         except Exception as exc:  # noqa: BLE001 - a schema read must not crash a smoke run
-            print(f"schema read failed: {driver_module.scrub_secrets(str(exc))}", file=sys.stderr)
+            print(f"schema read failed: {driver_module.safe_error_text(exc)}", file=sys.stderr)
             return EXIT_CONNECT
         if not args.quiet:
             print_schema(snapshot, verbose=True)
